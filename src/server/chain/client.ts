@@ -14,7 +14,7 @@ export function getPublicClient(): PublicClient {
     const env = getEnv();
     client = createPublicClient({
       chain: chainFor(env.CHAIN_ID),
-      transport: http(env.BASE_RPC_URL),
+      transport: http(env.BASE_RPC_URL, { timeout: 15_000, retryCount: 2 }),
     }) as PublicClient;
   }
   return client;
