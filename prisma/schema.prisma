@@ -1,0 +1,200 @@
+// Collector Crypt pack giveaway.
+// - Addresses are always stored EIP-55 checksummed (viem `getAddress`).
+// - Transaction hashes are always stored lowercase.
+// - USDC amounts are Decimal(20, 6): USDC has 6 decimals.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum GiveawayStatus {
+  DRAFT // visible to admins only
+  OPEN // accepting entries until entriesCloseAt
+  CLOSED // no new entries; ready to draw
+  DRAWN // winners picked; cannot be redrawn
+}
+
+model Giveaway {
+  id          String         @id @default(cuid())
+  name        String
+  description String?
+  status      GiveawayStatus @default(DRAFT)
+
+  // Pack purchases inside this window earn bonus entries.
+  purchaseWindowStart DateTime
+  purchaseWindowEnd   DateTime
+  entriesCloseAt      DateTime
+
+  baseEntries     Int  @default(1) // every signed-in entrant, purchase or not
+  maxBonusEntries Int? // per-wallet cap on bonus entries; null = uncapped
+  numWinners      Int  @default(1)
+
+  // Cached block bounds of the purchase window (filled in on first scan).
+  startBlock BigInt?
+  endBlock   BigInt?
+
+  createdBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tiers     PackTier[]
+  entries   Entry[]
+  purchases Purchase[]
+  scans     WalletScan[]
+  draw      Draw?
+}
+
+// A purchase paying at least minPriceUsdc gets this tier (highest matching tier wins).
+model PackTier {
+  id           String   @id @default(cuid())
+  giveawayId   String
+  giveaway     Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  name         String
+  minPriceUsdc Decimal  @db.Decimal(20, 6)
+  bonusEntries Int
+
+  @@unique([giveawayId, name])
+}
+
+enum EntryStatus {
+  ACTIVE
+  DISQUALIFIED
+}
+
+model Entry {
+  id         String   @id @default(cuid())
+  giveawayId String
+  giveaway   Giveaway @relation(fields: [giveawayId], references: [id])
+
+  // The SIWE-verified signer. Set once from the session; no code path updates it.
+  walletAddress String
+
+  status             EntryStatus @default(ACTIVE)
+  disqualifiedReason String?
+
+  // Admin correction (e.g. a smart-wallet purchase the automatic checks can't see). Always has a reason.
+  manualAdjustment Int     @default(0)
+  adjustmentReason String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  winners Winner[]
+
+  @@unique([giveawayId, walletAddress])
+}
+
+// Per-wallet scan progress, so repeat checks only scan new blocks.
+model WalletScan {
+  id             String   @id @default(cuid())
+  giveawayId     String
+  giveaway       Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  walletAddress  String
+  scannedToBlock BigInt
+  scannedAt      DateTime @default(now())
+
+  @@unique([giveawayId, walletAddress])
+}
+
+model Purchase {
+  id            String   @id @default(cuid())
+  giveawayId    String
+  giveaway      Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  walletAddress String
+  txHash        String
+
+  qualifies   Boolean // every automatic check passed
+  checks      Json // [{ id, label, passed, reason }]
+  amountUsdc  Decimal?  @db.Decimal(20, 6)
+  timestamp   DateTime?
+  blockNumber BigInt?
+  source      String // "scan" | "manual"
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // A purchase can only ever count once per giveaway.
+  @@unique([giveawayId, txHash])
+  @@index([giveawayId, walletAddress])
+}
+
+model Draw {
+  id            String   @id @default(cuid())
+  giveawayId    String   @unique // one draw per giveaway, ever
+  giveaway      Giveaway @relation(fields: [giveawayId], references: [id])
+  algorithm     String
+  seed          String
+  snapshot      Json // [{ entryId, walletAddress, weight }] in draw order
+  snapshotHash  String
+  totalEntries  Int
+  entrantCount  Int
+  drawnBy       String
+  createdAt     DateTime @default(now())
+  winners       Winner[]
+}
+
+model Winner {
+  id            String @id @default(cuid())
+  drawId        String
+  draw          Draw   @relation(fields: [drawId], references: [id])
+  entryId       String
+  entry         Entry  @relation(fields: [entryId], references: [id])
+  walletAddress String // copied from the entry; display only, never editable
+  position      Int
+
+  ripTxHash      String?
+  transferTxHash String?   @unique
+  cardId         String?
+  ripCostUsdc    Decimal?  @db.Decimal(20, 6)
+  fulfilledBy    String?
+  fulfilledAt    DateTime?
+
+  @@unique([drawId, position])
+  @@unique([drawId, entryId])
+}
+
+model Deposit {
+  id         String   @id @default(cuid())
+  amountUsdc Decimal  @db.Decimal(20, 6)
+  txHash     String   @unique
+  receivedAt DateTime
+  note       String?
+  recordedBy String
+  createdAt  DateTime @default(now())
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actor       String
+  action      String
+  subjectType String? // "giveaway" | "entry" | "winner" | "deposit" ...
+  subjectId   String?
+  details     Json?
+  createdAt   DateTime @default(now())
+
+  @@index([subjectType, subjectId])
+  @@index([createdAt])
+}
+
+model Nonce {
+  id        String    @id @default(cuid())
+  value     String    @unique
+  address   String
+  issuedAt  DateTime  @default(now())
+  expiresAt DateTime
+  usedAt    DateTime?
+
+  @@index([address])
+}
+
+// Fixed-window rate limit counters in Postgres, so limits hold across serverless instances.
+model RateLimit {
+  key         String   @id
+  windowStart DateTime
+  count       Int
+}
