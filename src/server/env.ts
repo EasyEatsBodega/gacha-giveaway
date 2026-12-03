@@ -1,35 +1,45 @@
 import "server-only";
 import { z } from "zod";
 import { getAddress, isAddress, type Address } from "viem";
+import { isSolanaAddress, normalizeAnyAddress, type ChainKind } from "@/lib/chains";
 
-const addressList = (name: string, { allowEmpty }: { allowEmpty: boolean }) =>
+function list(raw: string | undefined) {
+  return (raw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+const evmList = (name: string) =>
   z
     .string()
     .default("")
     .transform((raw, ctx) => {
-      const parts = raw
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
       const out: Address[] = [];
-      for (const p of parts) {
+      for (const p of list(raw)) {
         if (!isAddress(p, { strict: false })) {
-          ctx.addIssue({ code: "custom", message: `${name}: "${p}" is not a valid address` });
+          ctx.addIssue({ code: "custom", message: `${name}: "${p}" is not a valid EVM address` });
           return z.NEVER;
         }
         out.push(getAddress(p));
       }
-      if (!allowEmpty && out.length === 0) {
-        ctx.addIssue({ code: "custom", message: `${name} must list at least one address` });
-        return z.NEVER;
-      }
       return out;
     });
 
-const address = z
-  .string()
-  .refine((v) => isAddress(v, { strict: false }), "must be a valid address")
-  .transform((v) => getAddress(v));
+const solanaList = (name: string) =>
+  z
+    .string()
+    .default("")
+    .transform((raw, ctx) => {
+      const out = list(raw);
+      for (const p of out) {
+        if (!isSolanaAddress(p)) {
+          ctx.addIssue({ code: "custom", message: `${name}: "${p}" is not a valid Solana address` });
+          return z.NEVER;
+        }
+      }
+      return out;
+    });
 
 const envSchema = z
   .object({
@@ -38,29 +48,66 @@ const envSchema = z
     APP_DOMAIN: z
       .string()
       .min(1)
-      .refine((v) => !v.includes("/"), "APP_DOMAIN is a host (e.g. bogo.example.com), not a URL"),
-    CHAIN_ID: z.coerce.number().int().refine((v) => v === 8453 || v === 84532, {
-      message: "CHAIN_ID must be 8453 (Base) or 84532 (Base Sepolia)",
-    }),
-    BASE_RPC_URL: z.url(),
-    GACHA_CONTRACT_ADDRESSES: addressList("GACHA_CONTRACT_ADDRESSES", { allowEmpty: false }),
-    USDC_CONTRACT_ADDRESS: address,
-    ADMIN_WALLETS: addressList("ADMIN_WALLETS", { allowEmpty: false }),
-
-    // Optional
-    GACHA_PURCHASE_SELECTORS: z
+      .refine((v) => !v.includes("/"), "APP_DOMAIN is a host (e.g. giveaway.example.com), not a URL"),
+    ENABLED_CHAINS: z
+      .string()
+      .default("solana")
+      .transform((raw) => [...new Set(list(raw).map((c) => c.toLowerCase()))])
+      .pipe(z.array(z.enum(["solana", "base"])).min(1, "ENABLED_CHAINS must list solana and/or base")),
+    // Admin wallets on any enabled chain (EVM or Solana addresses).
+    ADMIN_WALLETS: z
       .string()
       .default("")
-      .transform((raw) =>
-        raw
-          .split(",")
-          .map((s) => s.trim().toLowerCase())
-          .filter(Boolean),
-      )
-      .pipe(z.array(z.string().regex(/^0x[0-9a-f]{8}$/, "selectors look like 0x12345678"))),
-    CARD_NFT_CONTRACT_ADDRESSES: addressList("CARD_NFT_CONTRACT_ADDRESSES", { allowEmpty: true }),
-    // Max block range per eth_getLogs call when scanning a wallet's USDC transfers.
+      .transform((raw, ctx) => {
+        const out: string[] = [];
+        for (const p of list(raw)) {
+          const n = normalizeAnyAddress(p);
+          if (!n) {
+            ctx.addIssue({ code: "custom", message: `ADMIN_WALLETS: "${p}" is not a valid address` });
+            return z.NEVER;
+          }
+          out.push(n.address);
+        }
+        if (!out.length) ctx.addIssue({ code: "custom", message: "ADMIN_WALLETS must list at least one address" });
+        return out;
+      }),
+
+    // --- Solana ---
+    SOLANA_RPC_URL: z.url().optional(),
+    SOLANA_CLUSTER: z.enum(["mainnet", "devnet"]).default("mainnet"),
+    // Addresses Collector Crypt's gacha sends pulled cards from. TODO(collector-crypt): confirm.
+    SOLANA_GACHA_ADDRESSES: solanaList("SOLANA_GACHA_ADDRESSES"),
+    SOLANA_USDC_MINT: z.string().default("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"),
+    // Safety cap on how far back we page through one wallet's history per scan.
+    SOLANA_MAX_SIGNATURES_PER_SCAN: z.coerce.number().int().min(100).default(5_000),
+
+    // --- Base ---
+    CHAIN_ID: z.coerce.number().int().refine((v) => v === 8453 || v === 84532, {
+      message: "CHAIN_ID must be 8453 (Base) or 84532 (Base Sepolia)",
+    }).default(8453),
+    BASE_RPC_URL: z.url().optional(),
+    // Addresses Collector Crypt sends (or mints) pulled cards from on Base. TODO(collector-crypt): confirm.
+    BASE_GACHA_ADDRESSES: evmList("BASE_GACHA_ADDRESSES"),
+    // Optional: only count cards from these NFT contracts.
+    BASE_CARD_CONTRACTS: evmList("BASE_CARD_CONTRACTS"),
+    USDC_CONTRACT_ADDRESS: z
+      .string()
+      .default("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
+      .refine((v) => isAddress(v, { strict: false }), "must be a valid address")
+      .transform((v) => getAddress(v)),
     LOG_SCAN_CHUNK_BLOCKS: z.coerce.number().int().min(100).default(10_000),
+  })
+  .superRefine((e, ctx) => {
+    if (e.ENABLED_CHAINS.includes("solana")) {
+      if (!e.SOLANA_RPC_URL) ctx.addIssue({ code: "custom", path: ["SOLANA_RPC_URL"], message: "required when solana is enabled" });
+      if (!e.SOLANA_GACHA_ADDRESSES.length)
+        ctx.addIssue({ code: "custom", path: ["SOLANA_GACHA_ADDRESSES"], message: "required when solana is enabled" });
+    }
+    if (e.ENABLED_CHAINS.includes("base")) {
+      if (!e.BASE_RPC_URL) ctx.addIssue({ code: "custom", path: ["BASE_RPC_URL"], message: "required when base is enabled" });
+      if (!e.BASE_GACHA_ADDRESSES.length)
+        ctx.addIssue({ code: "custom", path: ["BASE_GACHA_ADDRESSES"], message: "required when base is enabled" });
+    }
   });
 
 export type Env = z.infer<typeof envSchema>;
@@ -71,7 +118,7 @@ let cached: Env | undefined;
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const parsed = envSchema.safeParse({
     ...source,
-    // Treat empty strings as missing for required vars so `FOO=` fails fast.
+    // Treat empty strings as missing so `FOO=` fails fast or falls back to the default.
     ...Object.fromEntries(Object.entries(source).filter(([, v]) => v === "").map(([k]) => [k, undefined])),
   });
   if (!parsed.success) {
@@ -101,5 +148,14 @@ export function appOrigin(env: Env = getEnv()) {
 }
 
 export function isAdminAddress(addr: string, env: Env = getEnv()) {
-  return env.ADMIN_WALLETS.includes(addr as Address);
+  return env.ADMIN_WALLETS.includes(addr);
+}
+
+export function chainEnabled(chain: ChainKind, env: Env = getEnv()) {
+  return env.ENABLED_CHAINS.includes(chain);
+}
+
+/** Public, non-secret settings the browser needs. */
+export function publicConfig(env: Env = getEnv()) {
+  return { chains: env.ENABLED_CHAINS, baseChainId: env.CHAIN_ID, solanaCluster: env.SOLANA_CLUSTER };
 }

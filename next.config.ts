@@ -17,9 +17,11 @@ const UNUSED_OPTIONAL_DEPS = [
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  // Expose the target chain to the browser bundle so wagmi and the server always agree.
+  // Expose the public chain settings to the browser bundle so the UI and the server agree.
   env: {
     NEXT_PUBLIC_CHAIN_ID: process.env.CHAIN_ID ?? "8453",
+    NEXT_PUBLIC_ENABLED_CHAINS: process.env.ENABLED_CHAINS ?? "solana",
+    NEXT_PUBLIC_SOLANA_CLUSTER: process.env.SOLANA_CLUSTER ?? "mainnet",
   },
   // siwe/ethers are only used server-side.
   serverExternalPackages: ["siwe", "ethers"],

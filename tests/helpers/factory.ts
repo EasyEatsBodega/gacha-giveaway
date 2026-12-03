@@ -11,6 +11,7 @@ export async function makeGiveaway(over: Partial<Parameters<typeof db.giveaway.c
       entriesCloseAt: new Date("2099-01-01T00:00:00Z"),
       baseEntries: 1,
       numWinners: 1,
+      unpricedBonusEntries: 1,
       createdBy: ADMIN,
       tiers: {
         create: [

@@ -1,19 +1,23 @@
-import { getAddress, type Address } from "viem";
-import { setChainServices } from "@/server/verification";
-import { BaseNftTransferVerifier, BasePurchaseVerifier, BaseUsdcPurchaseScanner } from "@/server/verification/base";
-import { FakeChain, PURCHASE_SELECTOR } from "../fixtures/base-chain";
-import { GACHA, NFT, USDC } from "../test-env";
+import { getAddress } from "viem";
+import { setChainServices, baseImpl, solanaImpl } from "@/server/verification";
+import { FakeBase } from "../fixtures/base-chain";
+import { FakeSolana } from "../fixtures/solana-chain";
+import { BASE_GACHA, NFT, SOL_GACHA, SOL_USDC, USDC } from "../test-env";
 
-/** Wire the real Base verifier/scanner to a FakeChain and install it app-wide. */
-export function useFakeChain(opts: { selectors?: string[]; chunkBlocks?: number } = {}) {
-  const chain = new FakeChain();
-  const client = chain.reader();
-  const gachaContracts = [getAddress(GACHA)] as Address[];
+/** Wire the real Base and Solana verifiers/scanners to in-memory fakes and install them app-wide. */
+export function useFakeChains(opts: { chunkBlocks?: number; maxSignaturesPerScan?: number } = {}) {
+  const base = new FakeBase();
+  const solana = new FakeSolana();
   const services = {
-    verifier: new BasePurchaseVerifier({ client, gachaContracts, purchaseSelectors: opts.selectors ?? [PURCHASE_SELECTOR], usdc: getAddress(USDC) }),
-    scanner: new BaseUsdcPurchaseScanner({ client, usdc: getAddress(USDC), gachaContracts, chunkBlocks: opts.chunkBlocks ?? 1_000_000 }),
-    transfers: new BaseNftTransferVerifier({ client, nftContracts: [getAddress(NFT)] }),
+    base: baseImpl({
+      client: base.reader(),
+      gachaAddresses: [getAddress(BASE_GACHA)],
+      cardContracts: [getAddress(NFT)],
+      usdc: getAddress(USDC),
+      chunkBlocks: opts.chunkBlocks ?? 1_000_000,
+    }),
+    solana: solanaImpl({ rpc: solana.reader(), gachaAddresses: [SOL_GACHA], usdcMint: SOL_USDC, maxSignaturesPerScan: opts.maxSignaturesPerScan }),
   };
   setChainServices(services);
-  return { chain, services };
+  return { base, solana, services };
 }

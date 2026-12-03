@@ -20,8 +20,9 @@ export const POST = route(async (req) => {
   const admin = await requireAdmin();
   const body = await parseJson(req, DepositInput);
   const d = await db.$transaction(async (tx) => {
-    const created = await tx.deposit.create({ data: { ...body, recordedBy: admin } });
-    await audit(tx, { actor: admin, action: "deposit.recorded", subjectType: "deposit", subjectId: created.id, details: body as never });
+    const data = { ...body, txHash: body.txHash.txHash };
+    const created = await tx.deposit.create({ data: { ...data, recordedBy: admin } });
+    await audit(tx, { actor: admin, action: "deposit.recorded", subjectType: "deposit", subjectId: created.id, details: { ...data, chain: body.txHash.chain } as never });
     return created;
   });
   return json({ deposit: { ...d, amountUsdc: d.amountUsdc.toString() }, budget: await budgetSummary() }, { status: 201 });

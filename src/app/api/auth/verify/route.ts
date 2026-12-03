@@ -1,32 +1,28 @@
 import { z } from "zod";
-import { SiweMessage } from "siwe";
-import { normalizeAddress } from "@/server/address";
-import { verifySiweLogin } from "@/server/auth/siwe";
+import { claimedAddress, finishSignIn } from "@/server/auth/signin";
 import { isAdminAddress } from "@/server/env";
 import { clientIp, json, parseJson, route } from "@/server/http";
 import { enforce, LIMITS } from "@/server/rateLimit";
 import { getSession } from "@/server/session";
+import { chainOf } from "@/lib/chains";
 
 const Body = z.strictObject({
   message: z.string().min(1).max(4000),
-  signature: z.string().regex(/^0x[0-9a-fA-F]+$/, "Signature must be hex"),
+  // 0x-hex for EVM wallets, base58 for Solana wallets.
+  signature: z.string().min(1).max(4000).regex(/^(0x[0-9a-fA-F]+|[1-9A-HJ-NP-Za-km-z]+)$/, "Malformed signature"),
 });
 
 export const POST = route(async (req) => {
   const body = await parseJson(req, Body);
   const limits = [LIMITS.verifyIp(clientIp(req))];
-  try {
-    const claimed = normalizeAddress(new SiweMessage(body.message).address);
-    if (claimed) limits.push(LIMITS.verifyAddr(claimed));
-  } catch {
-    // malformed; verifySiweLogin will reject it
-  }
+  const claimed = claimedAddress(body.message);
+  if (claimed) limits.push(LIMITS.verifyAddr(claimed));
   await enforce(...limits);
 
-  const address = await verifySiweLogin({ message: body.message, signature: body.signature as `0x${string}` });
+  const address = await finishSignIn(body);
   const session = await getSession();
   session.address = address;
   session.signedInAt = Date.now();
   await session.save();
-  return json({ address, isAdmin: isAdminAddress(address) });
+  return json({ address, chain: chainOf(address), isAdmin: isAdminAddress(address) });
 });

@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { shortAddress, txUrl } from "@/lib/format";
+import { addressUrl, chainOf, txUrl, type ChainKind } from "@/lib/chains";
+import { CLIENT_CONFIG } from "@/lib/clientConfig";
+import { shortAddress } from "@/lib/format";
 
 export function CopyAddress({ address, full = false }: { address: string; full?: boolean }) {
   const [copied, setCopied] = useState(false);
@@ -24,13 +26,31 @@ export function CopyAddress({ address, full = false }: { address: string; full?:
   );
 }
 
-export function TxLink({ chainId, hash, label }: { chainId: number; hash: string | null | undefined; label?: string }) {
+/** The chain a transaction id belongs to: 0x… hashes are Base, anything else is a Solana signature. */
+export const txChain = (hash: string): ChainKind => (hash.startsWith("0x") ? "base" : "solana");
+
+export function TxLink({ hash, chain, label }: { hash: string | null | undefined; chain?: ChainKind; label?: string }) {
   if (!hash) return <span className="muted">—</span>;
+  const c = chain ?? txChain(hash);
   return (
-    <a href={txUrl(chainId, hash)} target="_blank" rel="noreferrer">
+    <a href={txUrl(c, hash, CLIENT_CONFIG)} target="_blank" rel="noreferrer" title={hash}>
       {label ?? `${hash.slice(0, 10)}…`}
     </a>
   );
+}
+
+export function ExplorerLink({ address }: { address: string }) {
+  const c = chainOf(address) ?? "base";
+  return (
+    <a href={addressUrl(c, address, CLIENT_CONFIG)} target="_blank" rel="noreferrer">
+      {c === "solana" ? "Solscan" : "BaseScan"}
+    </a>
+  );
+}
+
+export function ChainBadge({ chain }: { chain: ChainKind | null | undefined }) {
+  if (!chain) return null;
+  return <span className={`chain-badge ${chain}`}>{chain === "solana" ? "Solana" : "Base"}</span>;
 }
 
 export type Check = { id: string; label: string; passed: boolean; reason: string };

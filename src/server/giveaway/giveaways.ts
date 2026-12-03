@@ -47,6 +47,7 @@ export function publicGiveaway(g: GiveawayWithTiers, now = new Date()) {
     entriesCloseAt: g.entriesCloseAt,
     baseEntries: g.baseEntries,
     maxBonusEntries: g.maxBonusEntries,
+    unpricedBonusEntries: g.unpricedBonusEntries,
     numWinners: g.numWinners,
     tiers: tiersForMath(g.tiers).map(({ name, minPriceUsdc, bonusEntries }) => ({ name, minPriceUsdc, bonusEntries })),
   };

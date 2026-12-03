@@ -9,12 +9,17 @@ export function chainFor(chainId: number) {
 
 let client: PublicClient | undefined;
 
+/**
+ * Base client used to verify EVM sign-in signatures (EIP-1271 / EIP-6492 smart wallets need an
+ * RPC). Falls back to the public Base endpoint when Base pull detection isn't enabled.
+ */
 export function getPublicClient(): PublicClient {
   if (!client) {
     const env = getEnv();
+    const chain = chainFor(env.CHAIN_ID);
     client = createPublicClient({
-      chain: chainFor(env.CHAIN_ID),
-      transport: http(env.BASE_RPC_URL, { timeout: 15_000, retryCount: 2 }),
+      chain,
+      transport: http(env.BASE_RPC_URL ?? chain.rpcUrls.default.http[0], { timeout: 15_000, retryCount: 2 }),
     }) as PublicClient;
   }
   return client;

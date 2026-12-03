@@ -3,13 +3,14 @@ import { toCsv } from "@/server/csv";
 import { db } from "@/server/db";
 import { allEntriesWithCounts } from "@/server/giveaway/entries";
 import { giveawayOrThrow } from "@/server/giveaway/giveaways";
+import { pullKey } from "@/server/giveaway/purchases";
 import { route } from "@/server/http";
 
 type Ctx = { params: Promise<{ id: string }> };
 
 export const dynamic = "force-dynamic";
 
-/** One row per purchase (or one row for an entrant with none), plus winner and prize columns. */
+/** One row per pull (or one row for an entrant with none), plus winner and prize columns. */
 export const GET = route<Ctx>(async (_req, { params }) => {
   await requireAdmin();
   const g = await giveawayOrThrow((await params).id);
@@ -19,19 +20,24 @@ export const GET = route<Ctx>(async (_req, { params }) => {
   ]);
   const winnerByEntry = new Map(draw?.winners.map((w) => [w.entryId, w]) ?? []);
   const header = [
-    "wallet", "entry_status", "base_entries", "bonus_entries", "manual_adjustment", "total_entries",
-    "purchase_tx", "purchase_qualifies", "purchase_amount_usdc", "purchase_time", "purchase_tier", "purchase_bonus",
-    "winner_position", "rip_tx", "transfer_tx", "card_id", "rip_cost_usdc", "fulfilled_at",
+    "wallet", "chain", "entry_status", "base_entries", "bonus_entries", "manual_adjustment", "total_entries",
+    "pull_tx", "card_id", "pull_from", "pull_qualifies", "pull_usdc_paid", "pull_time", "pull_tier", "pull_bonus",
+    "winner_position", "rip_tx", "transfer_tx", "prize_card_id", "rip_cost_usdc", "fulfilled_at",
   ];
   const out: (string | number | null)[][] = [];
   for (const r of rows) {
     const w = winnerByEntry.get(r.entry.id);
-    const common = [r.entry.walletAddress, r.entry.status, r.breakdown.base, r.breakdown.bonus, r.breakdown.adjustment, r.breakdown.total];
+    const common = [r.entry.walletAddress, r.entry.chain, r.entry.status, r.breakdown.base, r.breakdown.bonus, r.breakdown.adjustment, r.breakdown.total];
     const winnerCols = [w?.position ?? null, w?.ripTxHash ?? null, w?.transferTxHash ?? null, w?.cardId ?? null, w?.ripCostUsdc?.toString() ?? null, w?.fulfilledAt?.toISOString() ?? null];
     const ps = r.purchases.length ? r.purchases : [null];
     for (const p of ps) {
-      const b = p ? r.breakdown.purchases.find((x) => x.txHash === p.txHash) : null;
-      out.push([...common, p?.txHash ?? null, p ? String(p.qualifies) : null, p?.amountUsdc ?? null, p?.timestamp ? new Date(p.timestamp).toISOString() : null, b?.tier ?? null, b?.bonus ?? null, ...winnerCols]);
+      const b = p ? r.breakdown.pulls.find((x) => x.key === pullKey(p)) : null;
+      out.push([
+        ...common,
+        p?.txHash ?? null, p?.cardId ?? null, p?.fromAddress ?? null, p ? String(p.qualifies) : null, p?.amountUsdc ?? null,
+        p?.timestamp ? new Date(p.timestamp).toISOString() : null, b?.tier ?? null, b?.bonus ?? null,
+        ...winnerCols,
+      ]);
     }
   }
   const safeName = g.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase();

@@ -1,4 +1,3 @@
-import type { Address } from "viem";
 import { requireAdmin } from "@/server/admin";
 import { audit } from "@/server/audit";
 import { db } from "@/server/db";
@@ -15,17 +14,17 @@ export const POST = route<Ctx>(async (_req, { params }) => {
   const g = await giveawayOrThrow(entry.giveawayId);
   let result;
   try {
-    result = await scanWallet(g, entry.walletAddress as Address);
+    result = await scanWallet(g, entry.walletAddress);
   } catch (err) {
     console.error(err);
-    throw new HttpError(502, "Chain lookup failed. Check BASE_RPC_URL / LOG_SCAN_CHUNK_BLOCKS and retry.");
+    throw new HttpError(502, err instanceof Error && err.name === "WalletTooActiveError" ? err.message : "Chain lookup failed. Check the RPC URL settings and retry.");
   }
   await audit(db, {
     actor: admin,
     action: "entry.rescanned",
     subjectType: "entry",
     subjectId: entry.id,
-    details: { newPurchases: result.newPurchases, scannedTo: result.scannedTo.toString() },
+    details: { newPulls: result.newPulls, cursor: result.cursor },
   });
-  return json({ newPurchases: result.newPurchases, scannedTo: result.scannedTo.toString() });
+  return json({ newPulls: result.newPulls });
 });

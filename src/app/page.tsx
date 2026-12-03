@@ -1,12 +1,13 @@
 "use client";
 
-import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { useCallback, useEffect, useState } from "react";
-import { getAddress, isAddress } from "viem";
-import { useAccount } from "wagmi";
 import { api } from "@/components/api";
 import { useAuth } from "@/components/useAuth";
-import { Card, Checks, CopyAddress, ErrorNote, fmtDate, TxLink, type Check } from "@/components/ui";
+import { WalletSignIn } from "@/components/WalletSignIn";
+import { Card, ChainBadge, Checks, CopyAddress, ErrorNote, fmtDate, TxLink, type Check } from "@/components/ui";
+import { CHAIN_LABEL, normalizeAnyAddress, type ChainKind } from "@/lib/chains";
+import { CLIENT_CONFIG } from "@/lib/clientConfig";
+import { EVM_TX_HASH_RE, SOLANA_SIG_RE, shortAddress } from "@/lib/format";
 
 type Tier = { name: string; minPriceUsdc: string; bonusEntries: number };
 type Giveaway = {
@@ -20,31 +21,43 @@ type Giveaway = {
   entriesCloseAt: string;
   baseEntries: number;
   maxBonusEntries: number | null;
+  unpricedBonusEntries: number;
   numWinners: number;
   tiers: Tier[];
 };
-type Purchase = { id: string; txHash: string; qualifies: boolean; checks: Check[]; amountUsdc: string | null; timestamp: string | null };
+type Pull = {
+  id: string;
+  chain: ChainKind;
+  txHash: string;
+  cardId: string;
+  qualifies: boolean;
+  checks: Check[];
+  amountUsdc: string | null;
+  timestamp: string | null;
+};
 type Breakdown = {
   base: number;
   bonus: number;
   capped: boolean;
   adjustment: number;
   total: number;
-  purchases: { txHash: string; tier: string | null; bonus: number }[];
+  pulls: { key: string; tier: string | null; bonus: number }[];
 };
-type Preview = { address: string; purchases: Purchase[]; breakdown: Breakdown; entered: boolean; scanError: string | null };
+type Preview = { address: string; chain: ChainKind; purchases: Pull[]; breakdown: Breakdown; entered: boolean; scanError: string | null };
 type MyEntry = {
-  walletAddress: string;
   entered: boolean;
   status: string | null;
   disqualifiedReason: string | null;
-  purchases: Purchase[];
+  purchases: Pull[];
   breakdown: Breakdown;
   winner: { position: number; fulfilled: boolean; ripTxHash: string | null; transferTxHash: string | null; cardId: string | null } | null;
 };
 
+const chainList = CLIENT_CONFIG.chains.map((c) => CHAIN_LABEL[c]).join(" or ");
+const errText = (e: any) => e?.shortMessage ?? e?.message ?? String(e);
+
 export default function Home() {
-  const [data, setData] = useState<{ giveaway: Giveaway | null; chainId: number } | null>(null);
+  const [data, setData] = useState<{ giveaway: Giveaway | null } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   useEffect(() => {
     api("/api/giveaway").then(setData).catch((e) => setLoadError(e.message));
@@ -54,7 +67,6 @@ export default function Home() {
     <main className="shell">
       <header className="topbar">
         <span className="brand">Pack Giveaway</span>
-        <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />
       </header>
       {loadError && <ErrorNote error={loadError} />}
       {!data && !loadError && <p className="muted">Loading…</p>}
@@ -63,12 +75,12 @@ export default function Home() {
           <p className="muted">Check back soon.</p>
         </Card>
       )}
-      {data?.giveaway && <GiveawayView g={data.giveaway} chainId={data.chainId} />}
+      {data?.giveaway && <GiveawayView g={data.giveaway} />}
     </main>
   );
 }
 
-function GiveawayView({ g, chainId }: { g: Giveaway; chainId: number }) {
+function GiveawayView({ g }: { g: Giveaway }) {
   const auth = useAuth();
   const signedIn = auth.me?.address ?? null;
 
@@ -81,12 +93,12 @@ function GiveawayView({ g, chainId }: { g: Giveaway; chainId: number }) {
         <div className="how">
           <div>
             <strong>{g.baseEntries}</strong>
-            <span>{g.baseEntries === 1 ? "entry" : "entries"} for everyone who signs up, purchase or not</span>
+            <span>{g.baseEntries === 1 ? "entry" : "entries"} for every wallet that signs up, pulls or not</span>
           </div>
           <div>
             <strong>+ bonus</strong>
             <span>
-              for each pack bought {fmtDate(g.purchaseWindowStart)} – {fmtDate(g.purchaseWindowEnd)}
+              for each pack pulled from the Collector Crypt gacha {fmtDate(g.purchaseWindowStart)} – {fmtDate(g.purchaseWindowEnd)}
               {g.maxBonusEntries !== null && ` (up to ${g.maxBonusEntries} bonus)`}
             </span>
           </div>
@@ -95,96 +107,73 @@ function GiveawayView({ g, chainId }: { g: Giveaway; chainId: number }) {
             <span>{g.numWinners === 1 ? "winner" : "winners"}, drawn at random weighted by entries</span>
           </div>
         </div>
-        {g.tiers.length > 0 && (
-          <table className="tiers">
-            <thead>
-              <tr>
-                <th>Pack tier</th>
-                <th>Paid at least</th>
-                <th>Bonus entries per pack</th>
+        <table className="tiers">
+          <thead>
+            <tr>
+              <th>Pack</th>
+              <th>Paid</th>
+              <th>Bonus entries per pull</th>
+            </tr>
+          </thead>
+          <tbody>
+            {g.tiers.map((t) => (
+              <tr key={t.name}>
+                <td>{t.name}</td>
+                <td>${Number(t.minPriceUsdc).toLocaleString()}+ USDC</td>
+                <td>+{t.bonusEntries}</td>
               </tr>
-            </thead>
-            <tbody>
-              {g.tiers.map((t) => (
-                <tr key={t.name}>
-                  <td>{t.name}</td>
-                  <td>${Number(t.minPriceUsdc).toLocaleString()}</td>
-                  <td>+{t.bonusEntries}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+            ))}
+            <tr>
+              <td>Any other pull</td>
+              <td className="muted">card, SOL, or a price we can't see</td>
+              <td>+{g.unpricedBonusEntries}</td>
+            </tr>
+          </tbody>
+        </table>
       </section>
 
       {signedIn ? (
-        <MyEntryView g={g} chainId={chainId} wallet={signedIn} onSignOut={auth.signOut} />
+        <MyEntryView g={g} wallet={signedIn} onSignOut={auth.signOut} />
       ) : g.open ? (
-        <EnterFlow g={g} chainId={chainId} auth={auth} />
+        <EnterFlow g={g} auth={auth} />
       ) : (
         <Card title="Already entered?">
-          <p className="muted">Connect and sign in with your wallet to see your entries and whether you won.</p>
-          <SignInOnly auth={auth} />
+          <p className="muted">Sign in with your wallet to see your entries and whether you won.</p>
+          <WalletSignIn auth={auth} />
         </Card>
       )}
     </>
   );
 }
 
-function SignInOnly({ auth }: { auth: ReturnType<typeof useAuth> }) {
-  const { address, isConnected } = useAccount();
-  const [error, setError] = useState<string | null>(null);
-  if (!isConnected || !address) return <ConnectButton label="Connect wallet" />;
-  return (
-    <>
-      <button className="primary" disabled={auth.signing} onClick={() => auth.signIn(address).catch((e) => setError(e.shortMessage ?? e.message))}>
-        {auth.signing ? "Check your wallet…" : "Sign in"}
-      </button>
-      <ErrorNote error={error} />
-    </>
-  );
-}
-
-function EnterFlow({ g, chainId, auth }: { g: Giveaway; chainId: number; auth: ReturnType<typeof useAuth> }) {
+function EnterFlow({ g, auth }: { g: Giveaway; auth: ReturnType<typeof useAuth> }) {
   const [pasted, setPasted] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { address: connected, isConnected } = useAccount();
 
-  const valid = isAddress(pasted.trim(), { strict: false });
-  const target = valid ? getAddress(pasted.trim()) : null;
-  const matches = !!(target && connected && getAddress(connected) === target);
+  const target = normalizeAnyAddress(pasted);
+  const enabled = !!target && CLIENT_CONFIG.chains.includes(target.chain);
 
   async function check() {
-    if (!target) return;
+    if (!target || !enabled) return;
     setChecking(true);
     setError(null);
     try {
-      setPreview(await api<Preview>("/api/giveaway/check", { body: { giveawayId: g.id, address: target } }));
-    } catch (e: any) {
-      setError(e.message);
+      setPreview(await api<Preview>("/api/giveaway/check", { body: { giveawayId: g.id, address: target.address } }));
+    } catch (e) {
+      setError(errText(e));
     } finally {
       setChecking(false);
-    }
-  }
-
-  async function signAndEnter() {
-    if (!target) return;
-    setError(null);
-    try {
-      await auth.signIn(target);
-      await api("/api/entries", { body: { giveawayId: g.id } });
-      await auth.refresh();
-    } catch (e: any) {
-      setError(e.shortMessage ?? e.message);
     }
   }
 
   return (
     <>
       <Card title="1. Paste your wallet address">
-        <p className="muted">Use the Base wallet you bought packs with. No purchase? You still get {g.baseEntries} entry.</p>
+        <p className="muted">
+          Use the {chainList} wallet your pulled cards landed in. No pulls? You still get {g.baseEntries} {g.baseEntries === 1 ? "entry" : "entries"}.
+        </p>
         <form
           className="row"
           onSubmit={(e) => {
@@ -198,37 +187,39 @@ function EnterFlow({ g, chainId, auth }: { g: Giveaway; chainId: number; auth: R
               setPasted(e.target.value);
               setPreview(null);
             }}
-            placeholder="0x…"
+            placeholder={CLIENT_CONFIG.chains.includes("solana") ? "Solana address (or 0x… for Base)" : "0x…"}
             spellCheck={false}
             autoComplete="off"
             aria-label="Wallet address"
           />
-          <button className="primary" disabled={!valid || checking}>
+          <button className="primary" disabled={!enabled || checking}>
             {checking ? "Checking…" : "Check"}
           </button>
         </form>
-        {pasted && !valid && <p className="error">That doesn't look like a wallet address.</p>}
-        {preview && <PreviewResult preview={preview} chainId={chainId} />}
+        {pasted.trim() && !target && <p className="error">That doesn't look like a {chainList} wallet address.</p>}
+        {target && !enabled && <p className="error">{CHAIN_LABEL[target.chain]} wallets aren't part of this giveaway.</p>}
+        {target && enabled && !preview && (
+          <p className="muted small">
+            <ChainBadge chain={target.chain} /> {CHAIN_LABEL[target.chain]} wallet
+          </p>
+        )}
+        {preview && <PreviewResult preview={preview} />}
       </Card>
 
-      {preview && target && (
+      {preview && (
         <Card title="2. Confirm it's your wallet">
           <p className="muted">
-            Connect <CopyAddress address={target} /> and sign a message. Signing is free and doesn't send a transaction.
-            Any prize goes to this wallet.
+            Connect <CopyAddress address={preview.address} /> and sign a message. Signing is free and doesn't send a transaction. Any
+            prize goes to this wallet.
           </p>
-          {!isConnected ? (
-            <ConnectButton label="Connect wallet" />
-          ) : !matches ? (
-            <p className="warn">
-              Your connected wallet is <CopyAddress address={connected!} />, not the one you pasted. Switch accounts in your wallet, or
-              paste the connected address instead.
-            </p>
-          ) : (
-            <button className="primary big" disabled={auth.signing} onClick={signAndEnter}>
-              {auth.signing ? "Check your wallet…" : preview.entered ? "Sign in" : `Sign & enter with ${preview.breakdown.total} entries`}
-            </button>
-          )}
+          <WalletSignIn
+            auth={auth}
+            target={{ chain: preview.chain, address: preview.address }}
+            label={preview.entered ? "Sign in" : `Sign & enter with ${preview.breakdown.total} ${preview.breakdown.total === 1 ? "entry" : "entries"}`}
+            onSignedIn={async () => {
+              await api("/api/entries", { body: { giveawayId: g.id } });
+            }}
+          />
         </Card>
       )}
       <ErrorNote error={error} />
@@ -236,8 +227,8 @@ function EnterFlow({ g, chainId, auth }: { g: Giveaway; chainId: number; auth: R
   );
 }
 
-function PreviewResult({ preview, chainId }: { preview: Preview; chainId: number }) {
-  const buys = preview.purchases.filter((p) => p.qualifies);
+function PreviewResult({ preview }: { preview: Preview }) {
+  const pulls = preview.purchases.filter((p) => p.qualifies);
   return (
     <div className="preview">
       {preview.scanError && <p className="warn">{preview.scanError}</p>}
@@ -246,28 +237,31 @@ function PreviewResult({ preview, chainId }: { preview: Preview; chainId: number
       </p>
       <p className="muted">
         {preview.scanError
-          ? "Purchases couldn't be checked just now. You can still enter; your purchases are re-checked before the draw."
-          : buys.length === 0
-          ? "We didn't find a qualifying pack purchase from this wallet. You can still enter with the base entry."
-          : `${buys.length} qualifying pack ${buys.length === 1 ? "purchase" : "purchases"} found: ${preview.breakdown.base} base + ${preview.breakdown.bonus} bonus${preview.breakdown.capped ? " (capped)" : ""}.`}
+          ? "Pulls couldn't be checked just now. You can still enter; pulls are re-checked before the draw."
+          : pulls.length === 0
+            ? "We didn't find a gacha pull in this wallet during the giveaway window. You can still enter with the base entry."
+            : `${pulls.length} gacha ${pulls.length === 1 ? "pull" : "pulls"} found: ${preview.breakdown.base} base + ${preview.breakdown.bonus} bonus${preview.breakdown.capped ? " (capped)" : ""}.`}
       </p>
-      <PurchaseList purchases={preview.purchases} breakdown={preview.breakdown} chainId={chainId} />
+      <PullList pulls={preview.purchases} breakdown={preview.breakdown} />
     </div>
   );
 }
 
-function PurchaseList({ purchases, breakdown, chainId }: { purchases: Purchase[]; breakdown: Breakdown; chainId: number }) {
-  if (!purchases.length) return null;
+function PullList({ pulls, breakdown }: { pulls: Pull[]; breakdown: Breakdown }) {
+  if (!pulls.length) return null;
   return (
     <ul className="purchases">
-      {purchases.map((p) => {
-        const b = breakdown.purchases.find((x) => x.txHash === p.txHash);
+      {pulls.map((p) => {
+        const b = breakdown.pulls.find((x) => x.key === `${p.txHash}:${p.cardId}`);
         return (
           <li key={p.id}>
             <div className="purchase-line">
-              <TxLink chainId={chainId} hash={p.txHash} />
+              <TxLink chain={p.chain} hash={p.txHash} label={p.timestamp ? fmtDate(p.timestamp) : undefined} />
+              <span className="muted" title={p.cardId}>
+                card {shortAddress(p.cardId.split(":").pop()!)}
+              </span>
               <span>{p.amountUsdc ? `$${Number(p.amountUsdc).toLocaleString()}` : "—"}</span>
-              <span>{p.qualifies ? (b?.tier ? `${b.tier} · +${b.bonus}` : "No matching tier") : "Doesn't qualify"}</span>
+              <span>{p.qualifies ? `${b?.tier ?? "—"} · +${b?.bonus ?? 0}` : "Doesn't count"}</span>
             </div>
             {!p.qualifies && (
               <details>
@@ -282,12 +276,15 @@ function PurchaseList({ purchases, breakdown, chainId }: { purchases: Purchase[]
   );
 }
 
-function MyEntryView({ g, chainId, wallet, onSignOut }: { g: Giveaway; chainId: number; wallet: string; onSignOut: () => Promise<void> }) {
+function MyEntryView({ g, wallet, onSignOut }: { g: Giveaway; wallet: string; onSignOut: () => Promise<void> }) {
   const [entry, setEntry] = useState<MyEntry | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [txHash, setTxHash] = useState("");
-  const [manual, setManual] = useState<{ stored: boolean; checks: Check[] | null } | null>(null);
+  const [manual, setManual] = useState<{ stored: number; checks: Check[] | null } | null>(null);
+  const chain = normalizeAnyAddress(wallet)?.chain ?? "solana";
+  const tx = txHash.trim();
+  const txValid = chain === "solana" ? SOLANA_SIG_RE.test(tx) : EVM_TX_HASH_RE.test(tx);
 
   const load = useCallback(async () => {
     setEntry(await api<MyEntry>(`/api/entries/me?giveawayId=${g.id}`));
@@ -302,8 +299,8 @@ function MyEntryView({ g, chainId, wallet, onSignOut }: { g: Giveaway; chainId: 
     try {
       await fn();
       await load();
-    } catch (e: any) {
-      setError(e.message);
+    } catch (e) {
+      setError(errText(e));
     } finally {
       setBusy(null);
     }
@@ -321,7 +318,7 @@ function MyEntryView({ g, chainId, wallet, onSignOut }: { g: Giveaway; chainId: 
       }
     >
       <p className="muted">
-        Wallet <CopyAddress address={wallet} />. Any prize is sent only to this wallet.
+        <ChainBadge chain={chain} /> Wallet <CopyAddress address={wallet} />. Any prize is sent only to this wallet.
       </p>
 
       {entry.winner && (
@@ -329,9 +326,9 @@ function MyEntryView({ g, chainId, wallet, onSignOut }: { g: Giveaway; chainId: 
           <strong>🎉 You won{g.numWinners > 1 ? ` (winner #${entry.winner.position})` : ""}!</strong>
           {entry.winner.fulfilled ? (
             <p>
-              Your card has been sent. Pack opening: <TxLink chainId={chainId} hash={entry.winner.ripTxHash} />. Transfer to you:{" "}
-              <TxLink chainId={chainId} hash={entry.winner.transferTxHash} />
-              {entry.winner.cardId && ` (token #${entry.winner.cardId})`}
+              Your card has been sent. Pack opening: <TxLink hash={entry.winner.ripTxHash} />. Transfer to you:{" "}
+              <TxLink chain={chain} hash={entry.winner.transferTxHash} />
+              {entry.winner.cardId && ` (card ${shortAddress(entry.winner.cardId.split(":").pop()!)})`}
             </p>
           ) : (
             <p>We'll open your pack and send the card to this wallet soon.</p>
@@ -352,37 +349,46 @@ function MyEntryView({ g, chainId, wallet, onSignOut }: { g: Giveaway; chainId: 
         {entry.breakdown.capped && " (capped)"}
         {entry.breakdown.adjustment !== 0 && ` ${entry.breakdown.adjustment > 0 ? "+" : "−"} ${Math.abs(entry.breakdown.adjustment)} adjustment`}
       </p>
-      <PurchaseList purchases={entry.purchases} breakdown={entry.breakdown} chainId={chainId} />
+      <PullList pulls={entry.purchases} breakdown={entry.breakdown} />
 
       {g.open && (
         <>
           <div className="row">
             <button className="primary" disabled={!!busy} onClick={() => run("enter", () => api("/api/entries", { body: { giveawayId: g.id } }))}>
-              {busy === "enter" ? "Working…" : entry.entered ? "Refresh my purchases" : "Enter the giveaway"}
+              {busy === "enter" ? "Working…" : entry.entered ? "Refresh my pulls" : "Enter the giveaway"}
             </button>
           </div>
           {entry.entered && (
             <details className="manual">
-              <summary>Bought a pack but it's not listed?</summary>
-              <p className="muted">Paste the purchase transaction hash from BaseScan. It only counts if this wallet sent it.</p>
+              <summary>Pulled a pack but it's not listed?</summary>
+              <p className="muted">
+                Paste the pull's transaction {chain === "solana" ? "signature from Solscan" : "hash from BaseScan"}. It only counts if the
+                card went from the gacha to this wallet.
+              </p>
               <form
                 className="row"
                 onSubmit={(e) => {
                   e.preventDefault();
                   run("tx", async () => {
-                    setManual(await api("/api/entries/purchases", { body: { giveawayId: g.id, txHash: txHash.trim() } }));
+                    setManual(await api("/api/entries/purchases", { body: { giveawayId: g.id, txHash: tx } }));
                     setTxHash("");
                   });
                 }}
               >
-                <input value={txHash} onChange={(e) => setTxHash(e.target.value)} placeholder="0x… transaction hash" spellCheck={false} />
-                <button className="primary" disabled={!!busy || !/^0x[0-9a-fA-F]{64}$/.test(txHash.trim())}>
+                <input
+                  value={txHash}
+                  onChange={(e) => setTxHash(e.target.value)}
+                  placeholder={chain === "solana" ? "Transaction signature" : "0x… transaction hash"}
+                  spellCheck={false}
+                />
+                <button className="primary" disabled={!!busy || !txValid}>
                   {busy === "tx" ? "Checking…" : "Add"}
                 </button>
               </form>
-              {manual && !manual.stored && (
+              {manual && manual.stored > 0 && <p className="ok">Added {manual.stored === 1 ? "1 card" : `${manual.stored} cards`}.</p>}
+              {manual && manual.stored === 0 && (
                 <>
-                  <p className="error">That transaction wasn't sent by this wallet, so it can't count.</p>
+                  <p className="error">No new gacha pull to this wallet in that transaction (or it's already counted).</p>
                   <Checks checks={manual.checks} />
                 </>
               )}

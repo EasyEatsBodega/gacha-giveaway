@@ -1,11 +1,11 @@
 import "server-only";
 import { cookies } from "next/headers";
 import { getIronSession, type SessionOptions } from "iron-session";
-import type { Address } from "viem";
 import { getEnv, isLocalDomain } from "./env";
 
 export type SessionData = {
-  address?: Address;
+  /** EVM (checksummed) or Solana address, verified by SIWE / SIWS. */
+  address?: string;
   signedInAt?: number;
 };
 
@@ -32,7 +32,7 @@ export async function getSession() {
 }
 
 /** The signed-in address, or null. */
-export async function getSessionAddress(): Promise<Address | null> {
+export async function getSessionAddress(): Promise<string | null> {
   const session = await getSession();
   return session.address ?? null;
 }

@@ -1,5 +1,4 @@
-import type { Address } from "viem";
-export const sessionState: { address: Address | null } = { address: null };
+export const sessionState: { address: string | null } = { address: null };
 export function signInAs(address: string | null) {
-  sessionState.address = address as Address | null;
+  sessionState.address = address;
 }

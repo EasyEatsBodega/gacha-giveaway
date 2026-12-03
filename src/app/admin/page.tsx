@@ -1,11 +1,12 @@
 "use client";
 
-import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { useCallback, useEffect, useState } from "react";
-import { useAccount } from "wagmi";
 import { api } from "@/components/api";
 import { useAuth } from "@/components/useAuth";
-import { Card, Checks, CopyAddress, ErrorNote, fmtDate, TxLink, type Check } from "@/components/ui";
+import { Card, ChainBadge, Checks, CopyAddress, ErrorNote, ExplorerLink, fmtDate, TxLink, type Check } from "@/components/ui";
+import { WalletSignIn } from "@/components/WalletSignIn";
+import { chainOf } from "@/lib/chains";
+import { shortAddress } from "@/lib/format";
 
 type Tier = { id?: string; name: string; minPriceUsdc: string; bonusEntries: number };
 type Giveaway = {
@@ -18,6 +19,7 @@ type Giveaway = {
   entriesCloseAt: string;
   baseEntries: number;
   maxBonusEntries: number | null;
+  unpricedBonusEntries: number;
   numWinners: number;
   tiers: Tier[];
   entryCount?: number;
@@ -26,28 +28,15 @@ type Tab = "giveaways" | "budget" | "audit";
 
 export default function AdminPage() {
   const auth = useAuth();
-  const { address, isConnected } = useAccount();
-  const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("giveaways");
-  const [chainId, setChainId] = useState(8453);
-  useEffect(() => {
-    api("/api/giveaway").then((d) => setChainId(d.chainId)).catch(() => {});
-  }, []);
 
   let body;
   if (!auth.me) body = <p className="muted">Loading…</p>;
   else if (!auth.me.address)
     body = (
       <Card title="Admin sign-in">
-        <p className="muted">Connect an admin wallet and sign in.</p>
-        {!isConnected || !address ? (
-          <ConnectButton />
-        ) : (
-          <button className="primary" disabled={auth.signing} onClick={() => auth.signIn(address).catch((e) => setError(e.shortMessage ?? e.message))}>
-            {auth.signing ? "Check your wallet…" : "Sign in"}
-          </button>
-        )}
-        <ErrorNote error={error} />
+        <p className="muted">Connect an admin wallet (listed in ADMIN_WALLETS) and sign in.</p>
+        <WalletSignIn auth={auth} />
       </Card>
     );
   else if (!auth.me.isAdmin)
@@ -71,8 +60,8 @@ export default function AdminPage() {
             </button>
           ))}
         </nav>
-        {tab === "giveaways" && <Giveaways chainId={chainId} />}
-        {tab === "budget" && <Budget chainId={chainId} />}
+        {tab === "giveaways" && <Giveaways />}
+        {tab === "budget" && <Budget />}
         {tab === "audit" && <Audit />}
       </>
     );
@@ -83,11 +72,13 @@ export default function AdminPage() {
         <span className="brand">Giveaway admin</span>
         <span className="row">
           {auth.me?.address && (
-            <button className="link" onClick={auth.signOut}>
-              Sign out
-            </button>
+            <>
+              <CopyAddress address={auth.me.address} />
+              <button className="link" onClick={auth.signOut}>
+                Sign out
+              </button>
+            </>
           )}
-          <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />
         </span>
       </header>
       {body}
@@ -105,7 +96,7 @@ function toLocalInput(iso: string | undefined) {
 }
 const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : undefined);
 
-function Giveaways({ chainId }: { chainId: number }) {
+function Giveaways() {
   const [list, setList] = useState<Giveaway[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -151,7 +142,7 @@ function Giveaways({ chainId }: { chainId: number }) {
         </div>
         <ErrorNote error={error} />
       </Card>
-      {current && <GiveawayDetail key={current.id} g={current} chainId={chainId} reload={load} />}
+      {current && <GiveawayDetail key={current.id} g={current} reload={load} />}
     </>
   );
 }
@@ -166,6 +157,7 @@ function GiveawayForm({ g, onSaved }: { g?: Giveaway; onSaved: (g: Giveaway) => 
     baseEntries: String(g?.baseEntries ?? 1),
     maxBonusEntries: g?.maxBonusEntries === null || g?.maxBonusEntries === undefined ? "" : String(g.maxBonusEntries),
     numWinners: String(g?.numWinners ?? 1),
+    unpricedBonusEntries: String(g?.unpricedBonusEntries ?? 1),
   });
   const [tiers, setTiers] = useState<Tier[]>(g ? [] : [{ name: "Standard", minPriceUsdc: "1", bonusEntries: 3 }]);
   const [error, setError] = useState<string | null>(null);
@@ -182,6 +174,7 @@ function GiveawayForm({ g, onSaved }: { g?: Giveaway; onSaved: (g: Giveaway) => 
       baseEntries: Number(f.baseEntries),
       maxBonusEntries: f.maxBonusEntries === "" ? null : Number(f.maxBonusEntries),
       numWinners: Number(f.numWinners),
+      unpricedBonusEntries: Number(f.unpricedBonusEntries),
     };
     if (!windowLocked) {
       body.purchaseWindowStart = fromLocalInput(f.purchaseWindowStart);
@@ -208,11 +201,11 @@ function GiveawayForm({ g, onSaved }: { g?: Giveaway; onSaved: (g: Giveaway) => 
         <textarea rows={2} value={f.description} onChange={set("description")} />
       </label>
       <label>
-        Purchase window start
+        Pull window start
         <input type="datetime-local" required disabled={windowLocked} value={f.purchaseWindowStart} onChange={set("purchaseWindowStart")} />
       </label>
       <label>
-        Purchase window end
+        Pull window end
         <input type="datetime-local" required disabled={windowLocked} value={f.purchaseWindowEnd} onChange={set("purchaseWindowEnd")} />
       </label>
       <label>
@@ -228,10 +221,14 @@ function GiveawayForm({ g, onSaved }: { g?: Giveaway; onSaved: (g: Giveaway) => 
         <input type="number" min={0} value={f.maxBonusEntries} onChange={set("maxBonusEntries")} />
       </label>
       <label>
+        Bonus per unpriced pull (paid by card, SOL…)
+        <input type="number" min={0} required value={f.unpricedBonusEntries} onChange={set("unpricedBonusEntries")} />
+      </label>
+      <label>
         Number of winners
         <input type="number" min={1} required value={f.numWinners} onChange={set("numWinners")} />
       </label>
-      {windowLocked && <p className="muted span2">The purchase window is locked once a giveaway leaves draft.</p>}
+      {windowLocked && <p className="muted span2">The pull window is locked once a giveaway leaves draft.</p>}
       {!g && (
         <div className="span2">
           <h3>Pack tiers</h3>
@@ -250,13 +247,13 @@ function TierEditor({ tiers, onChange }: { tiers: Tier[]; onChange: (t: Tier[]) 
   const update = (i: number, patch: Partial<Tier>) => onChange(tiers.map((t, j) => (j === i ? { ...t, ...patch } : t)));
   return (
     <>
-      <p className="muted">Each qualifying purchase gets the highest tier whose minimum price it reaches (USDC paid in that transaction).</p>
+      <p className="muted">Each gacha pull gets the highest tier whose minimum price it reaches (USDC the wallet paid in that transaction, split across the cards in it). Pulls with no visible USDC price get the unpriced bonus.</p>
       <table className="grid">
         <thead>
           <tr>
             <th>Tier name</th>
             <th>Min price (USDC)</th>
-            <th>Bonus entries per pack</th>
+            <th>Bonus entries per pull</th>
             <th />
           </tr>
         </thead>
@@ -296,8 +293,8 @@ type EntryRow = {
   manualAdjustment: number;
   adjustmentReason: string | null;
   createdAt: string;
-  purchases: { id: string; txHash: string; qualifies: boolean; checks: Check[]; amountUsdc: string | null; timestamp: string | null; source: string }[];
-  breakdown: { base: number; bonus: number; capped: boolean; adjustment: number; total: number; purchases: { txHash: string; tier: string | null; bonus: number }[] };
+  purchases: { id: string; chain: "solana" | "base"; txHash: string; cardId: string; fromAddress: string | null; qualifies: boolean; checks: Check[]; amountUsdc: string | null; timestamp: string | null; source: string }[];
+  breakdown: { base: number; bonus: number; capped: boolean; adjustment: number; total: number; pulls: { key: string; tier: string | null; bonus: number }[] };
 };
 type Winner = {
   id: string;
@@ -312,7 +309,7 @@ type Winner = {
 };
 type Draw = { id: string; seed: string; snapshotHash: string; totalEntries: number; entrantCount: number; algorithm: string; drawnBy: string; createdAt: string; winners: Winner[] };
 
-function GiveawayDetail({ g, chainId, reload }: { g: Giveaway; chainId: number; reload: () => Promise<void> }) {
+function GiveawayDetail({ g, reload }: { g: Giveaway; reload: () => Promise<void> }) {
   const [entries, setEntries] = useState<{ entries: EntryRow[]; totals: { entrants: number; buyers: number; totalEntries: number } } | null>(null);
   const [draw, setDraw] = useState<Draw | null>(null);
   const [editing, setEditing] = useState(false);
@@ -425,7 +422,7 @@ function GiveawayDetail({ g, chainId, reload }: { g: Giveaway; chainId: number; 
         ) : (
           <dl className="facts">
             <div>
-              <dt>Purchase window</dt>
+              <dt>Pull window</dt>
               <dd>
                 {fmtDate(g.purchaseWindowStart)} – {fmtDate(g.purchaseWindowEnd)}
               </dd>
@@ -435,9 +432,9 @@ function GiveawayDetail({ g, chainId, reload }: { g: Giveaway; chainId: number; 
               <dd>{fmtDate(g.entriesCloseAt)}</dd>
             </div>
             <div>
-              <dt>Base / bonus cap</dt>
+              <dt>Base / unpriced pull / bonus cap</dt>
               <dd>
-                {g.baseEntries} / {g.maxBonusEntries ?? "no cap"}
+                {g.baseEntries} / +{g.unpricedBonusEntries} / {g.maxBonusEntries ?? "no cap"}
               </dd>
             </div>
             <div>
@@ -447,7 +444,7 @@ function GiveawayDetail({ g, chainId, reload }: { g: Giveaway; chainId: number; 
             <div>
               <dt>Entrants</dt>
               <dd>
-                {entries?.totals.entrants ?? "…"} ({entries?.totals.buyers ?? "…"} buyers)
+                {entries?.totals.entrants ?? "…"} ({entries?.totals.buyers ?? "…"} with pulls)
               </dd>
             </div>
             <div>
@@ -467,9 +464,14 @@ function GiveawayDetail({ g, chainId, reload }: { g: Giveaway; chainId: number; 
                 <tr key={t.name}>
                   <td>{t.name}</td>
                   <td>≥ ${t.minPriceUsdc}</td>
-                  <td>+{t.bonusEntries} per pack</td>
+                  <td>+{t.bonusEntries} per pull</td>
                 </tr>
               ))}
+              <tr>
+                <td>Unpriced pull</td>
+                <td>—</td>
+                <td>+{g.unpricedBonusEntries} per pull</td>
+              </tr>
             </tbody>
           </table>
         ) : (
@@ -487,7 +489,7 @@ function GiveawayDetail({ g, chainId, reload }: { g: Giveaway; chainId: number; 
         )}
       </Card>
 
-      <DrawPanel g={g} draw={draw} chainId={chainId} busy={busy} onDraw={() => run("draw", () => api(`/api/admin/giveaways/${g.id}/draw`, { body: {} }), "both")} reload={load} />
+      <DrawPanel g={g} draw={draw} busy={busy} onDraw={() => run("draw", () => api(`/api/admin/giveaways/${g.id}/draw`, { body: {} }), "both")} reload={load} />
 
       <Card
         title="Entries"
@@ -495,13 +497,13 @@ function GiveawayDetail({ g, chainId, reload }: { g: Giveaway; chainId: number; 
           <span className="row">
             <select value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)}>
               <option value="all">All</option>
-              <option value="buyers">Buyers</option>
-              <option value="nonbuyers">No purchase</option>
+              <option value="buyers">Has pulls</option>
+              <option value="nonbuyers">No pulls</option>
               <option value="flagged">Has failed checks</option>
               <option value="disqualified">Disqualified</option>
             </select>
             {!locked && (
-              <button className="secondary" disabled={!!busy} onClick={rescanAll} title="Look for new purchases for every entrant before drawing">
+              <button className="secondary" disabled={!!busy} onClick={rescanAll} title="Look for new pulls for every entrant before drawing">
                 Rescan all
               </button>
             )}
@@ -519,14 +521,14 @@ function GiveawayDetail({ g, chainId, reload }: { g: Giveaway; chainId: number; 
               <tr>
                 <th>Wallet</th>
                 <th>Entries</th>
-                <th>Purchases</th>
+                <th>Pulls</th>
                 <th>Status</th>
                 <th />
               </tr>
             </thead>
             <tbody>
               {rows.map((e) => (
-                <EntryRowView key={e.id} e={e} chainId={chainId} locked={locked} onChanged={load} />
+                <EntryRowView key={e.id} e={e} locked={locked} onChanged={load} />
               ))}
             </tbody>
           </table>
@@ -536,14 +538,14 @@ function GiveawayDetail({ g, chainId, reload }: { g: Giveaway; chainId: number; 
   );
 }
 
-function EntryRowView({ e, chainId, locked, onChanged }: { e: EntryRow; chainId: number; locked: boolean; onChanged: () => Promise<void> }) {
+function EntryRowView({ e, locked, onChanged }: { e: EntryRow; locked: boolean; onChanged: () => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [adj, setAdj] = useState(String(e.manualAdjustment));
   const [reason, setReason] = useState("");
   const [tx, setTx] = useState("");
-  const [txResult, setTxResult] = useState<{ stored: boolean; checks: Check[] | null } | null>(null);
+  const [txResult, setTxResult] = useState<{ stored: number; checks: Check[] | null } | null>(null);
 
   async function act(fn: () => Promise<unknown>) {
     setBusy(true);
@@ -563,7 +565,7 @@ function EntryRowView({ e, chainId, locked, onChanged }: { e: EntryRow; chainId:
     <>
       <tr className={e.status === "DISQUALIFIED" ? "dq" : ""}>
         <td>
-          <CopyAddress address={e.walletAddress} />
+          <ChainBadge chain={chainOf(e.walletAddress)} /> <CopyAddress address={e.walletAddress} />
         </td>
         <td>
           <strong>{e.breakdown.total}</strong>{" "}
@@ -588,9 +590,7 @@ function EntryRowView({ e, chainId, locked, onChanged }: { e: EntryRow; chainId:
           <td colSpan={5}>
             <p>
               Wallet (read-only): <CopyAddress address={e.walletAddress} full />{" "}
-              <a href={`${chainId === 84532 ? "https://sepolia.basescan.org" : "https://basescan.org"}/address/${e.walletAddress}`} target="_blank" rel="noreferrer">
-                BaseScan
-              </a>
+              <ExplorerLink address={e.walletAddress} />
             </p>
             {e.disqualifiedReason && <p className="error">Disqualified: {e.disqualifiedReason}</p>}
             {e.adjustmentReason && (
@@ -598,14 +598,15 @@ function EntryRowView({ e, chainId, locked, onChanged }: { e: EntryRow; chainId:
                 Adjustment {e.manualAdjustment}: {e.adjustmentReason}
               </p>
             )}
-            {e.purchases.length === 0 && <p className="muted">No purchases found.</p>}
+            {e.purchases.length === 0 && <p className="muted">No gacha pulls found.</p>}
             {e.purchases.map((p) => {
-              const b = e.breakdown.purchases.find((x) => x.txHash === p.txHash);
+              const b = e.breakdown.pulls.find((x) => x.key === `${p.txHash}:${p.cardId}`);
               return (
                 <div key={p.id} className="purchase-admin">
                   <div className="purchase-line">
-                    <TxLink chainId={chainId} hash={p.txHash} />
-                    <span>{p.amountUsdc ? `${p.amountUsdc} USDC` : "no USDC"}</span>
+                    <TxLink chain={p.chain} hash={p.txHash} />
+                    <span className="muted" title={p.cardId}>card {shortAddress(p.cardId.split(":").pop()!)}</span>
+                    <span>{p.amountUsdc ? `${p.amountUsdc} USDC` : "no USDC price"}</span>
                     <span>{fmtDate(p.timestamp)}</span>
                     <span>{p.qualifies ? `${b?.tier ?? "no tier"} +${b?.bonus ?? 0}` : "does not qualify"}</span>
                     <span className="muted">{p.source}</span>
@@ -617,7 +618,7 @@ function EntryRowView({ e, chainId, locked, onChanged }: { e: EntryRow; chainId:
             {!locked && (
               <div className="actions">
                 <button className="secondary" disabled={busy} onClick={() => act(() => api(`/api/admin/entries/${e.id}/rescan`, { body: {} }))}>
-                  Rescan purchases
+                  Rescan pulls
                 </button>
                 <form
                   className="row"
@@ -629,14 +630,15 @@ function EntryRowView({ e, chainId, locked, onChanged }: { e: EntryRow; chainId:
                     });
                   }}
                 >
-                  <input value={tx} onChange={(ev) => setTx(ev.target.value)} placeholder="Add purchase tx hash" spellCheck={false} />
+                  <input value={tx} onChange={(ev) => setTx(ev.target.value)} placeholder="Add pull tx (signature or 0x hash)" spellCheck={false} />
                   <button className="secondary" disabled={busy}>
                     Add tx
                   </button>
                 </form>
-                {txResult && !txResult.stored && (
+                {txResult && txResult.stored > 0 && <p className="ok">Added {txResult.stored} card(s).</p>}
+                {txResult && txResult.stored === 0 && (
                   <>
-                    <p className="error">Not stored: that transaction wasn't sent by this wallet.</p>
+                    <p className="error">Nothing new stored: no gacha card arrived in this wallet in that transaction, or it's already counted.</p>
                     <Checks checks={txResult.checks} />
                   </>
                 )}
@@ -681,14 +683,12 @@ function EntryRowView({ e, chainId, locked, onChanged }: { e: EntryRow; chainId:
 function DrawPanel({
   g,
   draw,
-  chainId,
   busy,
   onDraw,
   reload,
 }: {
   g: Giveaway;
   draw: Draw | null;
-  chainId: number;
   busy: string | null;
   onDraw: () => void;
   reload: () => Promise<void>;
@@ -699,7 +699,7 @@ function DrawPanel({
       <Card title="Draw">
         <p className="muted">
           Draw {g.numWinners} {g.numWinners === 1 ? "winner" : "winners"}, weighted by entries. This can only be done once. Run “Rescan all” first so late
-          purchases are counted.
+          pulls are counted.
         </p>
         <button
           className="primary"
@@ -752,7 +752,7 @@ function DrawPanel({
         </thead>
         <tbody>
           {draw.winners.map((w) => (
-            <WinnerRow key={w.id} w={w} chainId={chainId} onChanged={reload} />
+            <WinnerRow key={w.id} w={w} onChanged={reload} />
           ))}
         </tbody>
       </table>
@@ -760,7 +760,7 @@ function DrawPanel({
   );
 }
 
-function WinnerRow({ w, chainId, onChanged }: { w: Winner; chainId: number; onChanged: () => Promise<void> }) {
+function WinnerRow({ w, onChanged }: { w: Winner; onChanged: () => Promise<void> }) {
   const [f, setF] = useState({ ripTxHash: "", transferTxHash: "", ripCostUsdc: "", cardId: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -770,13 +770,13 @@ function WinnerRow({ w, chainId, onChanged }: { w: Winner; chainId: number; onCh
     <tr>
       <td>{w.position}</td>
       <td>
-        <CopyAddress address={w.walletAddress} full />
+        <ChainBadge chain={chainOf(w.walletAddress)} /> <CopyAddress address={w.walletAddress} full />
       </td>
       <td>
         {w.fulfilledAt ? (
           <span>
-            Sent {fmtDate(w.fulfilledAt)} · rip <TxLink chainId={chainId} hash={w.ripTxHash} /> · transfer <TxLink chainId={chainId} hash={w.transferTxHash} />
-            {w.cardId && ` · token #${w.cardId}`} · {w.ripCostUsdc} USDC
+            Sent {fmtDate(w.fulfilledAt)} · rip <TxLink hash={w.ripTxHash} /> · transfer <TxLink hash={w.transferTxHash} />
+            {w.cardId && ` · card ${shortAddress(w.cardId.split(":").pop()!)}`} · {w.ripCostUsdc} USDC
           </span>
         ) : (
           <form
@@ -797,15 +797,15 @@ function WinnerRow({ w, chainId, onChanged }: { w: Winner; chainId: number; onCh
               }
             }}
           >
-            <input required placeholder="Rip (pack open) tx hash" value={f.ripTxHash} onChange={set("ripTxHash")} />
-            <input required placeholder="Transfer tx hash" value={f.transferTxHash} onChange={set("transferTxHash")} />
+            <input required placeholder="Rip (pack open) tx" value={f.ripTxHash} onChange={set("ripTxHash")} />
+            <input required placeholder={chainOf(w.walletAddress) === "solana" ? "Transfer tx signature (Solana)" : "Transfer tx hash (Base)"} value={f.transferTxHash} onChange={set("transferTxHash")} />
             <input required className="narrow" placeholder="Cost USDC" inputMode="decimal" value={f.ripCostUsdc} onChange={set("ripCostUsdc")} />
-            <input className="narrow" placeholder="Token ID (opt.)" value={f.cardId} onChange={set("cardId")} />
+            <input className="narrow" placeholder={chainOf(w.walletAddress) === "solana" ? "Card mint (opt.)" : "Token ID (opt.)"} value={f.cardId} onChange={set("cardId")} />
             <button className="primary" disabled={busy}>
               {busy ? "Verifying…" : "Mark sent"}
             </button>
             <ErrorNote error={error} />
-            <p className="muted">We check on-chain that the transfer sent the NFT to the wallet on the left. Anything else is refused.</p>
+            <p className="muted">We check on-chain that the transfer sent the card to the wallet on the left. Anything else is refused.</p>
           </form>
         )}
       </td>
@@ -816,7 +816,7 @@ function WinnerRow({ w, chainId, onChanged }: { w: Winner; chainId: number; onCh
 // ---------------------------------------------------------------------------------------------
 // Budget and audit
 
-function Budget({ chainId }: { chainId: number }) {
+function Budget() {
   const [data, setData] = useState<any>(null);
   const [f, setF] = useState({ amountUsdc: "", txHash: "", receivedAt: "", note: "" });
   const [error, setError] = useState<string | null>(null);
@@ -870,7 +870,7 @@ function Budget({ chainId }: { chainId: number }) {
             <input required inputMode="decimal" value={f.amountUsdc} onChange={set("amountUsdc")} />
           </label>
           <label>
-            Deposit tx hash
+            Deposit tx (Solana signature or 0x hash)
             <input required value={f.txHash} onChange={set("txHash")} />
           </label>
           <label>
@@ -902,7 +902,7 @@ function Budget({ chainId }: { chainId: number }) {
                   <td>{fmtDate(d.receivedAt)}</td>
                   <td>{d.amountUsdc}</td>
                   <td>
-                    <TxLink chainId={chainId} hash={d.txHash} />
+                    <TxLink hash={d.txHash} />
                   </td>
                   <td>{d.note}</td>
                 </tr>

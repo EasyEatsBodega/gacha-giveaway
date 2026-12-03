@@ -15,8 +15,9 @@ import * as fulfill from "@/app/api/admin/winners/[id]/fulfill/route";
 import * as deposits from "@/app/api/admin/deposits/route";
 import * as auditLog from "@/app/api/admin/audit/route";
 import { POST as enter } from "@/app/api/entries/route";
-import { BUYER, OTHER, TREASURY, nftTransfer } from "./fixtures/base-chain";
-import { useFakeChain } from "./helpers/chain";
+import { BUYER, OTHER, TREASURY, nft721 } from "./fixtures/base-chain";
+import { SOL_BUYER, SOL_MARKET, SOL_OTHER } from "./fixtures/solana-chain";
+import { useFakeChains } from "./helpers/chain";
 import { makeGiveaway } from "./helpers/factory";
 import { params, req } from "./helpers/http";
 import { signInAs } from "./helpers/session";
@@ -91,8 +92,8 @@ describe("admin giveaway lifecycle", () => {
   });
 
   it("tier changes apply to entry counts", async () => {
-    const { chain } = useFakeChain();
-    chain.purchase({ usdc: "50" });
+    const { base } = useFakeChains();
+    base.pull({ usdc: "50" });
     const g = await makeGiveaway();
     await enterAs(BUYER, g.id);
     signInAs(ADMIN);
@@ -102,7 +103,7 @@ describe("admin giveaway lifecycle", () => {
   });
 
   it("disqualify and adjust require a reason and change the count", async () => {
-    useFakeChain();
+    useFakeChains();
     const g = await makeGiveaway();
     await enterAs(OTHER, g.id);
     const e = await db.entry.findFirstOrThrow();
@@ -119,18 +120,18 @@ describe("admin giveaway lifecycle", () => {
 
 describe("draw", () => {
   it("refuses while entries are open, then draws once and locks the giveaway", async () => {
-    const { chain } = useFakeChain();
-    chain.purchase({ usdc: "100" });
+    const { base } = useFakeChains();
+    base.pull({ usdc: "100" });
     const g = await makeGiveaway({ numWinners: 2 });
     await enterAs(BUYER, g.id);
-    await enterAs(OTHER, g.id);
+    await enterAs(SOL_OTHER, g.id);
     signInAs(ADMIN);
     expect((await draw.POST(req("", { method: "POST" }), params({ id: g.id }))).status).toBe(409);
     await giveaway.PATCH(req("", { method: "PATCH", body: { status: "CLOSED" } }), params({ id: g.id }));
     const res = await draw.POST(req("", { method: "POST" }), params({ id: g.id }));
     expect(res.status).toBe(201);
     const { draw: d } = await res.json();
-    expect(d.winners.map((w: { walletAddress: string }) => w.walletAddress).sort()).toEqual([BUYER, OTHER].sort());
+    expect(d.winners.map((w: { walletAddress: string }) => w.walletAddress).sort()).toEqual([BUYER, SOL_OTHER].sort());
     expect(d.totalEntries).toBe(14);
     expect(d.seed).toMatch(/^0x[0-9a-f]{64}$/);
     expect((await draw.POST(req("", { method: "POST" }), params({ id: g.id }))).status).toBe(409);
@@ -138,7 +139,7 @@ describe("draw", () => {
   });
 
   it("excludes disqualified entries", async () => {
-    useFakeChain();
+    useFakeChains();
     const g = await makeGiveaway({ numWinners: 5 });
     await enterAs(BUYER, g.id);
     await enterAs(OTHER, g.id);
@@ -152,10 +153,10 @@ describe("draw", () => {
 });
 
 describe("prize fulfilment", () => {
-  async function drawnWinner() {
-    const fake = useFakeChain();
+  async function drawnWinner(wallet: string = BUYER) {
+    const fake = useFakeChains();
     const g = await makeGiveaway();
-    await enterAs(BUYER, g.id);
+    await enterAs(wallet, g.id);
     signInAs(ADMIN);
     await giveaway.PATCH(req("", { method: "PATCH", body: { status: "CLOSED" } }), params({ id: g.id }));
     const { draw: d } = await (await draw.POST(req("", { method: "POST" }), params({ id: g.id }))).json();
@@ -163,9 +164,9 @@ describe("prize fulfilment", () => {
   }
 
   it("refuses when the NFT went to a different wallet, and logs the attempt", async () => {
-    const { chain, winner } = await drawnWinner();
+    const { base: chain, winner } = await drawnWinner();
     const rip = chain.add({ from: TREASURY });
-    const bad = chain.add({ from: TREASURY, logs: [nftTransfer(TREASURY, OTHER, 9n)] });
+    const bad = chain.add({ from: TREASURY, logs: [nft721(TREASURY, OTHER, 9n)] });
     const res = await fulfill.POST(
       req("", { method: "POST", body: { ripTxHash: rip.hash, transferTxHash: bad.hash, ripCostUsdc: "50" } }),
       params({ id: winner.id }),
@@ -177,8 +178,8 @@ describe("prize fulfilment", () => {
   });
 
   it("rejects a body that tries to set a recipient", async () => {
-    const { chain, winner } = await drawnWinner();
-    const t = chain.add({ from: TREASURY, logs: [nftTransfer(TREASURY, OTHER, 9n)] });
+    const { base: chain, winner } = await drawnWinner();
+    const t = chain.add({ from: TREASURY, logs: [nft721(TREASURY, OTHER, 9n)] });
     const res = await fulfill.POST(
       req("", { method: "POST", body: { ripTxHash: t.hash, transferTxHash: t.hash, ripCostUsdc: "50", walletAddress: OTHER } }),
       params({ id: winner.id }),
@@ -187,16 +188,16 @@ describe("prize fulfilment", () => {
   });
 
   it("accepts a correct transfer, records cost, and updates the budget and export", async () => {
-    const { chain, winner, g } = await drawnWinner();
+    const { base: chain, winner, g } = await drawnWinner();
     await deposits.POST(req("", { method: "POST", body: { amountUsdc: "500", txHash: `0x${"aa".repeat(32)}`, receivedAt: "2026-12-01T00:00:00Z" } }), undefined);
     const rip = chain.add({ from: TREASURY });
-    const ok = chain.add({ from: TREASURY, logs: [nftTransfer(TREASURY, BUYER, 77n)] });
+    const ok = chain.add({ from: TREASURY, logs: [nft721(TREASURY, BUYER, 77n)] });
     const res = await fulfill.POST(
       req("", { method: "POST", body: { ripTxHash: rip.hash, transferTxHash: ok.hash, ripCostUsdc: "48.5" } }),
       params({ id: winner.id }),
     );
     expect(res.status).toBe(200);
-    expect((await res.json()).winner.cardId).toBe("77");
+    expect((await res.json()).winner.cardId).toMatch(/:77$/);
     const budget = await (await deposits.GET(req(""), undefined)).json();
     expect(budget.budget).toMatchObject({ deposited: "500.00", spent: "48.50", remaining: "451.50", unfulfilledWinners: 0 });
     const csv = await (await exportCsv.GET(req(""), params({ id: g.id }))).text();
@@ -205,5 +206,33 @@ describe("prize fulfilment", () => {
     // Can't fulfil twice.
     const again = await fulfill.POST(req("", { method: "POST", body: { ripTxHash: rip.hash, transferTxHash: ok.hash, ripCostUsdc: "1" } }), params({ id: winner.id }));
     expect(again.status).toBe(409);
+  });
+
+  it("Solana: verifies delivery of the card to the winner's Solana wallet", async () => {
+    const { solana, winner } = await drawnWinner(SOL_BUYER);
+    const rip = solana.pull({ to: SOL_MARKET, usdc: "50" }); // we rip a pack into our own wallet
+    const wrong = solana.pull({ from: SOL_MARKET, to: SOL_OTHER });
+    const bad = await fulfill.POST(
+      req("", { method: "POST", body: { ripTxHash: rip.signature, transferTxHash: wrong.signature, ripCostUsdc: "50" } }),
+      params({ id: winner.id }),
+    );
+    expect(bad.status).toBe(422);
+    const right = solana.pull({ from: SOL_MARKET, to: SOL_BUYER });
+    const res = await fulfill.POST(
+      req("", { method: "POST", body: { ripTxHash: rip.signature, transferTxHash: right.signature, ripCostUsdc: "50" } }),
+      params({ id: winner.id }),
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()).winner).toMatchObject({ cardId: right.mint, transferTxHash: right.signature });
+  });
+
+  it("refuses a transfer on the wrong chain for the winner", async () => {
+    const { base, winner } = await drawnWinner(SOL_BUYER);
+    const t = base.add({ from: TREASURY, logs: [nft721(TREASURY, BUYER, 1n)] });
+    const res = await fulfill.POST(
+      req("", { method: "POST", body: { ripTxHash: t.hash, transferTxHash: t.hash, ripCostUsdc: "50" } }),
+      params({ id: winner.id }),
+    );
+    expect([400, 422]).toContain(res.status);
   });
 });

@@ -1,122 +1,93 @@
 import "server-only";
 import type { Giveaway, Prisma } from "@prisma/client";
-import type { Address, Hex } from "viem";
+import { chainOf, type ChainKind } from "@/lib/chains";
 import { db } from "../db";
-import { conflict } from "../http";
-import { chainServices, type ChainServices } from "../verification";
-import type { VerificationResult } from "../verification/types";
+import { badRequest, conflict } from "../http";
+import { chainServices, implFor, type ChainServices } from "../verification";
+import type { Pull, TxVerification } from "../verification/types";
 
-function windowOf(g: Giveaway) {
-  return { start: g.purchaseWindowStart, end: g.purchaseWindowEnd };
-}
+const windowOf = (g: Giveaway) => ({ start: g.purchaseWindowStart, end: g.purchaseWindowEnd });
 
-function purchaseRow(g: Giveaway, wallet: Address, r: VerificationResult, source: "scan" | "manual") {
+/** Only cards that came from the gacha into this wallet are stored; everything else is noise. */
+const keep = (p: Pull) => p.checks.some((c) => c.id === "received" && c.passed) && p.checks.some((c) => c.id === "from_gacha" && c.passed);
+
+function row(g: Giveaway, wallet: string, p: Pull, source: "scan" | "manual") {
   return {
     giveawayId: g.id,
     walletAddress: wallet,
-    txHash: r.txHash,
-    qualifies: r.allPassed,
-    checks: r.checks as unknown as Prisma.InputJsonValue,
-    amountUsdc: r.amountUsdc,
-    timestamp: r.timestamp,
-    blockNumber: r.blockNumber,
+    chain: p.chain,
+    txHash: p.txHash,
+    cardId: p.cardId,
+    fromAddress: p.fromAddress,
+    qualifies: p.qualifies,
+    checks: p.checks as unknown as Prisma.InputJsonValue,
+    amountUsdc: p.amountUsdc,
+    timestamp: p.timestamp,
+    blockNumber: p.blockNumber,
     source,
   };
 }
 
-/** Resolve (and cache) the block range covering the purchase window. */
-async function blockRange(g: Giveaway, chain: ChainServices) {
-  const latest = await chain.scanner.latestBlock();
-  let start = g.startBlock;
-  if (start === null) {
-    start = await chain.scanner.blockAtOrAfter(g.purchaseWindowStart);
-    await db.giveaway.update({ where: { id: g.id }, data: { startBlock: start } });
-  }
-  let end = g.endBlock;
-  if (end === null) {
-    if (g.purchaseWindowEnd.getTime() < Date.now() - 60_000) {
-      end = await chain.scanner.blockAtOrBefore(g.purchaseWindowEnd);
-      await db.giveaway.update({ where: { id: g.id }, data: { endBlock: end } });
-    } else {
-      end = latest; // window still running
-    }
-  }
-  return { start, end: end < latest ? end : latest };
+async function inBatches<T, R>(items: T[], size: number, fn: (t: T) => Promise<R>) {
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += size) out.push(...(await Promise.all(items.slice(i, i + size).map(fn))));
+  return out;
 }
 
-/**
- * Scan the wallet's on-chain activity for new purchases since the last scan and store them.
- * Only transactions that touched a gacha contract are kept; other USDC transfers are ignored.
- */
-export async function scanWallet(g: Giveaway, wallet: Address, chain: ChainServices = chainServices()) {
-  const range = await blockRange(g, chain);
-  const prev = await db.walletScan.findUnique({
-    where: { giveawayId_walletAddress: { giveawayId: g.id, walletAddress: wallet } },
-  });
-  const from = prev && prev.scannedToBlock + 1n > range.start ? prev.scannedToBlock + 1n : range.start;
-  if (from > range.end) return { scannedFrom: null, scannedTo: range.end, newPurchases: 0 };
+/** Look for new pulls since the last scan and store them. */
+export async function scanWallet(g: Giveaway, wallet: string, services: ChainServices = chainServices()) {
+  const chain = chainOf(wallet) as ChainKind;
+  const impl = implFor(wallet, services);
+  const key = { giveawayId_walletAddress: { giveawayId: g.id, walletAddress: wallet } };
+  const prev = await db.walletScan.findUnique({ where: key });
 
-  const candidates = await chain.scanner.candidateTxs(wallet, from, range.end);
+  const { txHashes, cursor } = await impl.scanner.scan({ wallet, window: windowOf(g), cursor: prev?.cursor ?? null });
   const known = new Set(
-    (
-      await db.purchase.findMany({
-        where: { giveawayId: g.id, txHash: { in: candidates.map((c) => c.txHash) } },
-        select: { txHash: true },
-      })
-    ).map((p) => p.txHash),
+    (await db.purchase.findMany({ where: { giveawayId: g.id, chain, txHash: { in: txHashes } }, select: { txHash: true } })).map((p) => p.txHash),
   );
-
-  const rows = [];
-  for (const c of candidates) {
-    if (known.has(c.txHash)) continue;
-    const r = await chain.verifier.verify({ txHash: c.txHash, claimant: wallet, window: windowOf(g) });
-    const touchedGacha = c.paidGacha || r.checks.some((ch) => ch.id === "pack_purchase" && ch.passed);
-    if (touchedGacha) rows.push(purchaseRow(g, wallet, r, "scan"));
-  }
+  const results = await inBatches(txHashes.filter((h) => !known.has(h)), 8, (txHash) => impl.verifier.verifyTx({ txHash, wallet, window: windowOf(g) }));
+  const rows = results.flatMap((r) => r.pulls.filter(keep).map((p) => row(g, wallet, p, "scan")));
   if (rows.length) await db.purchase.createMany({ data: rows, skipDuplicates: true });
 
   await db.walletScan.upsert({
-    where: { giveawayId_walletAddress: { giveawayId: g.id, walletAddress: wallet } },
-    create: { giveawayId: g.id, walletAddress: wallet, scannedToBlock: range.end },
-    update: { scannedToBlock: range.end, scannedAt: new Date() },
+    where: key,
+    create: { giveawayId: g.id, walletAddress: wallet, chain, cursor },
+    update: { cursor, scannedAt: new Date() },
   });
-  return { scannedFrom: from, scannedTo: range.end, newPurchases: rows.length };
+  return { newPulls: rows.length, cursor };
 }
 
 /**
- * A signed-in user (or admin, on their behalf) pastes a purchase the scan didn't find.
- * Only stored if the wallet actually sent the transaction, so nobody can park someone
- * else's purchase under their own wallet.
+ * "My pull isn't showing": verify a pasted transaction. Only cards the gacha sent to *this*
+ * wallet are stored, so nobody can count someone else's pull.
  */
-export async function addManualPurchase(
+export async function addManualPull(
   g: Giveaway,
-  wallet: Address,
-  txHash: Hex,
-  chain: ChainServices = chainServices(),
-) {
-  const existing = await db.purchase.findUnique({ where: { giveawayId_txHash: { giveawayId: g.id, txHash } } });
-  if (existing) {
-    if (existing.walletAddress !== wallet) throw conflict("That transaction is already counted for another wallet");
-    return { stored: true as const, purchase: existing, result: null };
-  }
-  const result = await chain.verifier.verify({ txHash, claimant: wallet, window: windowOf(g) });
-  const sentByWallet = result.checks.some((c) => c.id === "payer" && c.passed);
-  if (!sentByWallet) return { stored: false as const, purchase: null, result };
-  const purchase = await db.purchase.create({ data: purchaseRow(g, wallet, result, "manual") });
-  return { stored: true as const, purchase, result };
+  wallet: string,
+  tx: { chain: ChainKind; txHash: string },
+  services: ChainServices = chainServices(),
+): Promise<{ stored: number; result: TxVerification }> {
+  if (tx.chain !== chainOf(wallet)) throw badRequest(`That's a ${tx.chain === "solana" ? "Solana" : "Base"} transaction, but this wallet is on ${chainOf(wallet) === "solana" ? "Solana" : "Base"}`);
+  const result = await implFor(wallet, services).verifier.verifyTx({ txHash: tx.txHash, wallet, window: windowOf(g) });
+  const pulls = result.pulls.filter(keep);
+  if (!pulls.length) return { stored: 0, result };
+  const others = await db.purchase.findMany({ where: { giveawayId: g.id, chain: tx.chain, txHash: tx.txHash, walletAddress: { not: wallet } } });
+  if (others.some((o) => pulls.some((p) => p.cardId === o.cardId))) throw conflict("That pull is already counted for another wallet");
+  const r = await db.purchase.createMany({ data: pulls.map((p) => row(g, wallet, p, "manual")), skipDuplicates: true });
+  return { stored: r.count, result };
 }
 
-export async function purchasesFor(giveawayId: string, wallet: Address) {
-  return db.purchase.findMany({
-    where: { giveawayId, walletAddress: wallet },
-    orderBy: { timestamp: "asc" },
-  });
+export async function purchasesFor(giveawayId: string, wallet: string) {
+  return db.purchase.findMany({ where: { giveawayId, walletAddress: wallet }, orderBy: [{ timestamp: "asc" }, { cardId: "asc" }] });
 }
 
 export function purchaseView(p: Awaited<ReturnType<typeof purchasesFor>>[number]) {
   return {
     id: p.id,
+    chain: p.chain,
     txHash: p.txHash,
+    cardId: p.cardId,
+    fromAddress: p.fromAddress,
     qualifies: p.qualifies,
     checks: p.checks,
     amountUsdc: p.amountUsdc?.toString() ?? null,
@@ -124,3 +95,6 @@ export function purchaseView(p: Awaited<ReturnType<typeof purchasesFor>>[number]
     source: p.source,
   };
 }
+
+/** Breakdown key for a pull (one tx can hold several cards). */
+export const pullKey = (p: { txHash: string; cardId: string }) => `${p.txHash}:${p.cardId}`;

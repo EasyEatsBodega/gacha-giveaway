@@ -1,6 +1,6 @@
-// Collector Crypt pack giveaway.
-// - Addresses are always stored EIP-55 checksummed (viem `getAddress`).
-// - Transaction hashes are always stored lowercase.
+// Collector Crypt pack giveaway (Solana + Base).
+// - EVM addresses are stored EIP-55 checksummed; Solana addresses as-is (base58, case-sensitive).
+// - EVM tx hashes are stored lowercase; Solana signatures as-is.
 // - USDC amounts are Decimal(20, 6): USDC has 6 decimals.
 
 generator client {
@@ -25,18 +25,16 @@ model Giveaway {
   description String?
   status      GiveawayStatus @default(DRAFT)
 
-  // Pack purchases inside this window earn bonus entries.
+  // Cards pulled from the gacha inside this window earn bonus entries.
   purchaseWindowStart DateTime
   purchaseWindowEnd   DateTime
   entriesCloseAt      DateTime
 
-  baseEntries     Int  @default(1) // every signed-in entrant, purchase or not
-  maxBonusEntries Int? // per-wallet cap on bonus entries; null = uncapped
-  numWinners      Int  @default(1)
-
-  // Cached block bounds of the purchase window (filled in on first scan).
-  startBlock BigInt?
-  endBlock   BigInt?
+  baseEntries          Int  @default(1) // every signed-in entrant, purchase or not
+  maxBonusEntries      Int? // per-wallet cap on bonus entries; null = uncapped
+  numWinners           Int  @default(1)
+  // Bonus for a pull whose price isn't visible on-chain (e.g. paid by card) or matches no tier.
+  unpricedBonusEntries Int  @default(1)
 
   createdBy String
   createdAt DateTime @default(now())
@@ -49,7 +47,7 @@ model Giveaway {
   draw      Draw?
 }
 
-// A purchase paying at least minPriceUsdc gets this tier (highest matching tier wins).
+// A pull whose on-chain price is at least minPriceUsdc gets this tier (highest matching tier wins).
 model PackTier {
   id           String   @id @default(cuid())
   giveawayId   String
@@ -71,8 +69,9 @@ model Entry {
   giveawayId String
   giveaway   Giveaway @relation(fields: [giveawayId], references: [id])
 
-  // The SIWE-verified signer. Set once from the session; no code path updates it.
+  // The signed-in wallet (SIWE or SIWS). Set once from the session; no code path updates it.
   walletAddress String
+  chain         String // "solana" | "base"
 
   status             EntryStatus @default(ACTIVE)
   disqualifiedReason String?
@@ -91,51 +90,58 @@ model Entry {
 
 // Per-wallet scan progress, so repeat checks only scan new blocks.
 model WalletScan {
-  id             String   @id @default(cuid())
-  giveawayId     String
-  giveaway       Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
-  walletAddress  String
-  scannedToBlock BigInt
-  scannedAt      DateTime @default(now())
-
-  @@unique([giveawayId, walletAddress])
-}
-
-model Purchase {
   id            String   @id @default(cuid())
   giveawayId    String
   giveaway      Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
   walletAddress String
+  chain         String
+  // Base: last block scanned. Solana: newest transaction signature scanned.
+  cursor        String?
+  scannedAt     DateTime @default(now())
+
+  @@unique([giveawayId, walletAddress])
+}
+
+// One card received by the wallet from the gacha (a "pull"). Table keeps its original name.
+model Purchase {
+  id            String   @id @default(cuid())
+  giveawayId    String
+  giveaway      Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  walletAddress String // the wallet that received the card
+  chain         String
   txHash        String
+  cardId        String // Solana mint address, or "<contract>:<tokenId>" on Base
+  fromAddress   String? // who sent it (a gacha address when it qualifies)
 
   qualifies   Boolean // every automatic check passed
   checks      Json // [{ id, label, passed, reason }]
+  // USDC the wallet paid in the same transaction, split across the cards in it. Null if not visible.
   amountUsdc  Decimal?  @db.Decimal(20, 6)
   timestamp   DateTime?
-  blockNumber BigInt?
-  source      String // "scan" | "manual"
+  blockNumber BigInt? // Base block or Solana slot
+  source      String // "scan" | "manual" | "seed"
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // A purchase can only ever count once per giveaway.
-  @@unique([giveawayId, txHash])
+  // A card pull can only ever count once per giveaway.
+  @@unique([giveawayId, chain, txHash, cardId])
   @@index([giveawayId, walletAddress])
 }
 
 model Draw {
-  id            String   @id @default(cuid())
-  giveawayId    String   @unique // one draw per giveaway, ever
-  giveaway      Giveaway @relation(fields: [giveawayId], references: [id])
-  algorithm     String
-  seed          String
-  snapshot      Json // [{ entryId, walletAddress, weight }] in draw order
-  snapshotHash  String
-  totalEntries  Int
-  entrantCount  Int
-  drawnBy       String
-  createdAt     DateTime @default(now())
-  winners       Winner[]
+  id           String   @id @default(cuid())
+  giveawayId   String   @unique // one draw per giveaway, ever
+  giveaway     Giveaway @relation(fields: [giveawayId], references: [id])
+  algorithm    String
+  seed         String
+  snapshot     Json // [{ entryId, walletAddress, weight }] in draw order
+  snapshotHash String
+  totalEntries Int
+  entrantCount Int
+  drawnBy      String
+  createdAt    DateTime @default(now())
+  winners      Winner[]
 }
 
 model Winner {

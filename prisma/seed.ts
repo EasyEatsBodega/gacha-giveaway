@@ -6,6 +6,7 @@
  */
 import { PrismaClient } from "@prisma/client";
 import { getAddress } from "viem";
+import bs58 from "bs58";
 
 const db = new PrismaClient();
 
@@ -21,7 +22,7 @@ async function main() {
   const g = await db.giveaway.create({
     data: {
       name: "Demo pack giveaway",
-      description: "Everyone who signs up gets one entry. Buy a pack during the window for bonus entries.",
+      description: "Everyone who signs up gets one entry. Pull packs from the gacha during the window for bonus entries.",
       status: "OPEN",
       purchaseWindowStart: new Date(now - 7 * day),
       purchaseWindowEnd: new Date(now + 7 * day),
@@ -29,6 +30,7 @@ async function main() {
       baseEntries: 1,
       maxBonusEntries: 50,
       numWinners: 3,
+      unpricedBonusEntries: 2,
       createdBy: admin,
       tiers: {
         create: [
@@ -43,21 +45,29 @@ async function main() {
   console.log(`Created demo giveaway ${g.id}`);
 
   if (process.env.SEED_DEMO_ENTRIES === "1") {
-    const wallets = [
-      ["0x00000000000000000000000000000000000Da7a1", "100"],
-      ["0x00000000000000000000000000000000000Da7a2", "50"],
-      ["0x00000000000000000000000000000000000dA7a3", null],
-      ["0x00000000000000000000000000000000000Da7A4", null],
-    ] as const;
-    for (const [i, [raw, usdc]] of wallets.entries()) {
-      const wallet = getAddress(raw.toLowerCase());
-      await db.entry.create({ data: { giveawayId: g.id, walletAddress: wallet } });
-      if (usdc) {
+    // Fake but well-formed wallets: Solana (base58, 32 bytes) and Base (checksummed).
+    const sol = (n: number) => bs58.encode(Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + n * 13) % 256));
+    const evm = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
+    const wallets: { wallet: string; chain: "solana" | "base"; pulls: (string | null)[] }[] = [
+      { wallet: sol(1), chain: "solana", pulls: ["100", null] }, // Elite + one paid by card (unpriced)
+      { wallet: sol(2), chain: "solana", pulls: ["50"] },
+      { wallet: sol(3), chain: "solana", pulls: [] },
+      { wallet: evm(0xda7a1), chain: "base", pulls: ["25"] },
+      { wallet: evm(0xda7a2), chain: "base", pulls: [] },
+    ];
+    let n = 0;
+    for (const { wallet, chain, pulls } of wallets) {
+      await db.entry.create({ data: { giveawayId: g.id, walletAddress: wallet, chain } });
+      for (const usdc of pulls) {
+        n++;
         await db.purchase.create({
           data: {
             giveawayId: g.id,
             walletAddress: wallet,
-            txHash: `0x${(i + 1).toString(16).padStart(64, "d")}`,
+            chain,
+            txHash: chain === "solana" ? bs58.encode(Uint8Array.from({ length: 64 }, (_, i) => (i + n * 31) % 256)) : `0x${n.toString(16).padStart(64, "d")}`,
+            cardId: chain === "solana" ? sol(100 + n) : `${evm(0xc0ffee)}:${n}`,
+            fromAddress: chain === "solana" ? "GachazZscHZ5bn3vnq1yEC4zpYdhAYJBzuKJwSJksc9z" : null,
             qualifies: true,
             checks: [{ id: "seed", label: "Seeded demo data", passed: true, reason: "Not a real transaction" }],
             amountUsdc: usdc,

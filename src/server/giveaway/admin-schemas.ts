@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { zTxHash, zUsdc } from "../address";
+import { zTxId, zUsdc } from "../address";
 
 const date = z.coerce.date();
 
@@ -24,6 +24,7 @@ const giveawayFields = {
   baseEntries: z.coerce.number().int().min(0).max(1000),
   maxBonusEntries: z.coerce.number().int().min(0).max(100_000).nullable(),
   numWinners: z.coerce.number().int().min(1).max(1000),
+  unpricedBonusEntries: z.coerce.number().int().min(0).max(10_000),
 };
 
 export const CreateGiveaway = z
@@ -32,6 +33,7 @@ export const CreateGiveaway = z
     baseEntries: giveawayFields.baseEntries.default(1),
     maxBonusEntries: giveawayFields.maxBonusEntries.default(null),
     numWinners: giveawayFields.numWinners.default(1),
+    unpricedBonusEntries: giveawayFields.unpricedBonusEntries.default(1),
     tiers: z.array(TierInput).max(50).default([]),
   })
   .refine((v) => v.purchaseWindowStart < v.purchaseWindowEnd, { message: "Purchase window must end after it starts", path: ["purchaseWindowEnd"] });
@@ -54,19 +56,19 @@ export const EntryAction = z.discriminatedUnion("action", [
   }),
 ]);
 
-export const ManualPurchase = z.strictObject({ txHash: zTxHash });
+export const ManualPurchase = z.strictObject({ txHash: zTxId });
 
 // Note: no recipient field. The winner's wallet is fixed by the draw.
 export const FulfillInput = z.strictObject({
-  ripTxHash: zTxHash,
-  transferTxHash: zTxHash,
+  ripTxHash: zTxId,
+  transferTxHash: zTxId,
   ripCostUsdc: zUsdc,
   cardId: z.string().trim().max(100).optional(),
 });
 
 export const DepositInput = z.strictObject({
   amountUsdc: zUsdc,
-  txHash: zTxHash,
+  txHash: zTxId,
   receivedAt: date,
   note: z.string().trim().max(500).optional(),
 });

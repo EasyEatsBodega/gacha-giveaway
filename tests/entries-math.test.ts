@@ -7,7 +7,7 @@ const tiers = [
   { name: "Silver", minPriceUsdc: "50", bonusEntries: 5 },
   { name: "Gold", minPriceUsdc: "100", bonusEntries: 12 },
 ];
-const g = { baseEntries: 1, maxBonusEntries: null };
+const g = { baseEntries: 1, maxBonusEntries: null, unpricedBonusEntries: 1 };
 
 describe("tiers and entry counts", () => {
   it("picks the highest tier the amount reaches", () => {
@@ -19,31 +19,45 @@ describe("tiers and entry counts", () => {
   });
 
   it("gives a non-buyer exactly the base entry", () => {
-    expect(computeEntries({ giveaway: g, tiers, purchases: [] }).total).toBe(1);
+    expect(computeEntries({ giveaway: g, tiers, pulls: [] }).total).toBe(1);
   });
 
   it("adds tier bonuses for each qualifying purchase only", () => {
     const r = computeEntries({
       giveaway: g,
       tiers,
-      purchases: [
-        { txHash: "0x1", qualifies: true, amountUsdc: "50" },
-        { txHash: "0x2", qualifies: true, amountUsdc: "100" },
-        { txHash: "0x3", qualifies: false, amountUsdc: "100" },
+      pulls: [
+        { key: "0x1:a", qualifies: true, amountUsdc: "50" },
+        { key: "0x2:b", qualifies: true, amountUsdc: "100" },
+        { key: "0x3:c", qualifies: false, amountUsdc: "100" },
       ],
     });
     expect(r.bonus).toBe(17);
     expect(r.total).toBe(18);
-    expect(r.purchases.map((p) => p.tier)).toEqual(["Silver", "Gold", null]);
+    expect(r.pulls.map((p) => p.tier)).toEqual(["Silver", "Gold", null]);
+  });
+
+  it("gives an unpriced pull (card paid, or no tier matched) the giveaway's unpriced bonus", () => {
+    const r = computeEntries({
+      giveaway: { ...g, unpricedBonusEntries: 3 },
+      tiers,
+      pulls: [
+        { key: "s1:m1", qualifies: true, amountUsdc: null },
+        { key: "s2:m2", qualifies: true, amountUsdc: "10" },
+        { key: "s3:m3", qualifies: false, amountUsdc: null },
+      ],
+    });
+    expect(r.pulls.map((p) => [p.tier, p.bonus])).toEqual([["Unpriced pull", 3], ["Unpriced pull", 3], [null, 0]]);
+    expect(r.total).toBe(7);
   });
 
   it("applies the bonus cap, manual adjustment and disqualification", () => {
-    const purchases = [{ txHash: "0x1", qualifies: true, amountUsdc: "100" }, { txHash: "0x2", qualifies: true, amountUsdc: "100" }];
-    const capped = computeEntries({ giveaway: { baseEntries: 1, maxBonusEntries: 15 }, tiers, purchases });
+    const purchases = [{ key: "0x1:a", qualifies: true, amountUsdc: "100" }, { key: "0x2:b", qualifies: true, amountUsdc: "100" }];
+    const capped = computeEntries({ giveaway: { ...g, maxBonusEntries: 15 }, tiers, pulls: purchases });
     expect(capped).toMatchObject({ bonus: 15, uncappedBonus: 24, capped: true, total: 16 });
-    expect(computeEntries({ giveaway: g, tiers, purchases, manualAdjustment: -5 }).total).toBe(20);
-    expect(computeEntries({ giveaway: g, tiers, purchases: [], manualAdjustment: -5 }).total).toBe(0);
-    expect(computeEntries({ giveaway: g, tiers, purchases, disqualified: true }).total).toBe(0);
+    expect(computeEntries({ giveaway: g, tiers, pulls: purchases, manualAdjustment: -5 }).total).toBe(20);
+    expect(computeEntries({ giveaway: g, tiers, pulls: [], manualAdjustment: -5 }).total).toBe(0);
+    expect(computeEntries({ giveaway: g, tiers, pulls: purchases, disqualified: true }).total).toBe(0);
   });
 });
 
