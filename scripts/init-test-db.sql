@@ -1,0 +1,1 @@
+CREATE DATABASE bogo_test;
