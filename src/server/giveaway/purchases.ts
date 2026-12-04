@@ -41,6 +41,8 @@ export async function scanWallet(g: Giveaway, wallet: string, services: ChainSer
   const key = { giveawayId_walletAddress: { giveawayId: g.id, walletAddress: wallet } };
   const prev = await db.walletScan.findUnique({ where: key });
 
+  // Base scans return card-delivery hashes, which the verifier resolves to the purchase tx that's
+  // stored, so they never match `known` and get re-verified; skipDuplicates keeps that harmless.
   const { txHashes, cursor } = await impl.scanner.scan({ wallet, window: windowOf(g), cursor: prev?.cursor ?? null });
   const known = new Set(
     (await db.purchase.findMany({ where: { giveawayId: g.id, chain, txHash: { in: txHashes } }, select: { txHash: true } })).map((p) => p.txHash),
@@ -71,7 +73,9 @@ export async function addManualPull(
   const result = await implFor(wallet, services).verifier.verifyTx({ txHash: tx.txHash, wallet, window: windowOf(g) });
   const pulls = result.pulls.filter(keep);
   if (!pulls.length) return { stored: 0, result };
-  const others = await db.purchase.findMany({ where: { giveawayId: g.id, chain: tx.chain, txHash: tx.txHash, walletAddress: { not: wallet } } });
+  // On Base a pasted delivery tx resolves to its purchase tx, so look up the hashes actually stored.
+  const hashes = [...new Set(pulls.map((p) => p.txHash))];
+  const others = await db.purchase.findMany({ where: { giveawayId: g.id, chain: tx.chain, txHash: { in: hashes }, walletAddress: { not: wallet } } });
   if (others.some((o) => pulls.some((p) => p.cardId === o.cardId))) throw conflict("That pull is already counted for another wallet");
   const r = await db.purchase.createMany({ data: pulls.map((p) => row(g, wallet, p, "manual")), skipDuplicates: true });
   return { stored: r.count, result };

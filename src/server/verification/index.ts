@@ -34,7 +34,9 @@ export function chainServices(): ChainServices {
     out.base = baseImpl({
       client,
       gachaAddresses: env.BASE_GACHA_ADDRESSES,
+      revealContracts: env.BASE_REVEAL_CONTRACTS,
       cardContracts: env.BASE_CARD_CONTRACTS,
+      revealWindowMinutes: env.BASE_REVEAL_WINDOW_MINUTES,
       usdc: env.USDC_CONTRACT_ADDRESS,
       chunkBlocks: env.LOG_SCAN_CHUNK_BLOCKS,
     });

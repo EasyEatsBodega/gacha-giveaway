@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { getAddress, zeroAddress } from "viem";
 import { useFakeChains } from "./helpers/chain";
-import { BUYER, OTHER, TREASURY, blockAt, nft721, txHash, usdcTransfer } from "./fixtures/base-chain";
+import { BUYER, HEAD_LAG, OTHER, TREASURY, blockAt, nft721, revealLog, txHash, usdcTransfer } from "./fixtures/base-chain";
 import { SOL_BUYER, SOL_MARKET, SOL_OTHER, solSig } from "./fixtures/solana-chain";
-import { BASE_GACHA, SOL_GACHA } from "./test-env";
+import { BASE_GACHA, NFT, SOL_GACHA } from "./test-env";
 import type { Check } from "@/server/verification/types";
 
 const window = { start: new Date("2026-12-01T00:00:00Z"), end: new Date("2026-12-20T00:00:00Z") };
@@ -112,68 +112,109 @@ describe("Solana scanner", () => {
 });
 
 describe("Base pull verifier", () => {
-  it("records a card sent by the gacha, with the USDC paid", async () => {
+  it("counts a purchase once its card is delivered, with the USDC price", async () => {
     const { base, services } = useFakeChains();
-    const tx = base.pull({ usdc: "100", tokenId: 7n });
+    const tx = base.pull({ usdc: "50", tokenId: 7n });
     const r = await services.base!.verifier.verifyTx({ txHash: tx.hash, wallet: BUYER, window });
     expect(r.pulls).toHaveLength(1);
-    expect(r.pulls[0]).toMatchObject({ chain: "base", qualifies: true, amountUsdc: "100", fromAddress: GACHA });
-    expect(r.pulls[0]!.cardId).toMatch(/:7$/);
+    const p = r.pulls[0]!;
+    expect(p).toMatchObject({ chain: "base", txHash: tx.hash.toLowerCase(), cardId: `${getAddress(NFT)}:7`, fromAddress: GACHA, qualifies: true, amountUsdc: "50" });
+    expect(p.checks.map((c) => [c.id, c.passed])).toEqual([["tx_success", true], ["received", true], ["from_gacha", true], ["in_window", true]]);
+    expect(byId(p.checks, "from_gacha").reason).toContain(tx.orderId);
   });
 
-  it("handles ERC-1155 cards and lowercase wallets", async () => {
+  it("resolves a pasted delivery tx to the same pull, stored under the purchase", async () => {
     const { base, services } = useFakeChains();
-    const tx = base.pull({ erc1155: true });
-    const r = await services.base!.verifier.verifyTx({ txHash: tx.hash, wallet: BUYER.toLowerCase(), window });
-    expect(r.pulls[0]!.qualifies).toBe(true);
+    const tx = base.pull({ usdc: "100", tokenId: 8n });
+    const v = services.base!.verifier;
+    const viaPurchase = (await v.verifyTx({ txHash: tx.hash, wallet: BUYER, window })).pulls[0]!;
+    const viaDelivery = (await v.verifyTx({ txHash: tx.delivery!.hash, wallet: BUYER.toLowerCase(), window })).pulls[0]!;
+    expect(viaDelivery).toMatchObject({ txHash: viaPurchase.txHash, cardId: viaPurchase.cardId, amountUsdc: "100", qualifies: true });
   });
 
-  it("accepts a mint inside a call to the gacha contract", async () => {
+  it("still counts a card that was sold back to the gacha", async () => {
     const { base, services } = useFakeChains();
-    const tx = base.add({ from: BUYER, to: GACHA, logs: [nft721(zeroAddress, BUYER, 9n)] });
+    const tx = base.pull({ usdc: "25", tokenId: 9n });
+    // Buyback: the card goes back to the gacha and is burned; the gacha pays USDC.
+    base.add({ from: BUYER, to: GACHA, blockNumber: tx.blockNumber + 100n, logs: [nft721(BUYER, GACHA, 9n), usdcTransfer(GACHA, BUYER, "15"), nft721(GACHA, zeroAddress, 9n)] });
     const r = await services.base!.verifier.verifyTx({ txHash: tx.hash, wallet: BUYER, window });
-    expect(byId(r.pulls[0]!.checks, "from_gacha")).toMatchObject({ passed: true, reason: expect.stringMatching(/Minted/) });
+    expect(r.pulls[0]).toMatchObject({ qualifies: true, amountUsdc: "25" });
   });
 
-  it("refuses cards from elsewhere, other people's pulls, reverted and late txs", async () => {
+  it("waits for the card before counting a fresh purchase", async () => {
+    const { base, services } = useFakeChains();
+    const tx = base.pull({ usdc: "50", deliver: false });
+    const r = await services.base!.verifier.verifyTx({ txHash: tx.hash, wallet: BUYER, window });
+    expect(r.pulls).toEqual([]);
+    expect(byId(r.checks, "received").reason).toMatch(/hasn't been delivered yet/);
+  });
+
+  it("records a purchase paid in another token with no USD price", async () => {
+    const { base, services } = useFakeChains();
+    const tx = base.pull();
+    expect((await services.base!.verifier.verifyTx({ txHash: tx.hash, wallet: BUYER, window })).pulls[0]).toMatchObject({ qualifies: true, amountUsdc: null });
+  });
+
+  it("refuses other people's pulls, other contracts, reverted, late and unrelated txs", async () => {
     const { base, services } = useFakeChains();
     const v = services.base!.verifier;
-    const resale = base.pull({ from: OTHER });
-    expect((await v.verifyTx({ txHash: resale.hash, wallet: BUYER, window })).pulls[0]!.qualifies).toBe(false);
-    const mintElsewhere = base.add({ from: BUYER, to: TREASURY, logs: [nft721(zeroAddress, BUYER, 3n)] });
-    expect((await v.verifyTx({ txHash: mintElsewhere.hash, wallet: BUYER, window })).pulls[0]!.qualifies).toBe(false);
-    const theirs = base.pull({ to: OTHER });
-    expect((await v.verifyTx({ txHash: theirs.hash, wallet: BUYER, window })).pulls).toEqual([]);
-    const reverted = base.pull({ status: "reverted" });
-    expect((await v.verifyTx({ txHash: reverted.hash, wallet: BUYER, window })).pulls[0]!.qualifies).toBe(false);
-    const late = base.pull({ at: "2026-12-25T00:00:00Z" });
-    expect(byId((await v.verifyTx({ txHash: late.hash, wallet: BUYER, window })).pulls[0]!.checks, "in_window").passed).toBe(false);
+    const theirs = base.pull({ to: OTHER, usdc: "100" });
+    expect(byId((await v.verifyTx({ txHash: theirs.hash, wallet: BUYER, window })).checks, "received").reason).toMatch(/different wallet/);
+    expect((await v.verifyTx({ txHash: theirs.delivery!.hash, wallet: BUYER, window })).pulls).toEqual([]);
+
+    const notGacha = base.pull({ gacha: OTHER, usdc: "100" });
+    expect(byId((await v.verifyTx({ txHash: notGacha.hash, wallet: BUYER, window })).checks, "received").reason).toMatch(/Not a Collector Crypt/);
+
+    const fakeReveal = base.add({ from: OTHER, logs: [nft721(zeroAddress, BUYER, 77n), revealLog("wave-fake", BUYER, 77n, OTHER)] });
+    expect((await v.verifyTx({ txHash: fakeReveal.hash, wallet: BUYER, window })).pulls).toEqual([]);
+
+    const reverted = base.pull({ usdc: "50", status: "reverted" });
+    expect(byId((await v.verifyTx({ txHash: reverted.hash, wallet: BUYER, window })).checks, "tx_success").passed).toBe(false);
+
+    const late = base.pull({ usdc: "50", at: "2026-12-25T00:00:00Z" });
+    const lateP = (await v.verifyTx({ txHash: late.hash, wallet: BUYER, window })).pulls[0]!;
+    expect([lateP.qualifies, byId(lateP.checks, "in_window").passed]).toEqual([false, false]);
+
+    const plain = base.add({ from: BUYER, logs: [usdcTransfer(BUYER, OTHER, "5")] });
+    expect((await v.verifyTx({ txHash: plain.hash, wallet: BUYER, window })).pulls).toEqual([]);
     expect(byId((await v.verifyTx({ txHash: txHash(), wallet: BUYER, window })).checks, "tx_success").reason).toMatch(/not found/);
   });
 
-  it("only counts USDC the wallet itself sent", async () => {
+  it("doesn't count a card sent to a different wallet than the buyer", async () => {
     const { base, services } = useFakeChains();
-    const tx = base.add({ from: BUYER, logs: [usdcTransfer(BUYER, TREASURY, "25"), usdcTransfer(TREASURY, BUYER, "10"), nft721(GACHA, BUYER, 11n)] });
-    expect((await services.base!.verifier.verifyTx({ txHash: tx.hash, wallet: BUYER, window })).pulls[0]!.amountUsdc).toBe("25");
+    const v = services.base!.verifier;
+    const gift = base.pull({ usdc: "50", deliverTo: OTHER });
+    expect((await v.verifyTx({ txHash: gift.hash, wallet: BUYER, window })).pulls).toEqual([]);
+    const forOther = (await v.verifyTx({ txHash: gift.delivery!.hash, wallet: OTHER, window })).pulls[0]!;
+    expect([forOther.qualifies, byId(forOther.checks, "from_gacha").reason]).toEqual([false, expect.stringMatching(/No pack purchase/)]);
   });
 });
 
 describe("Base scanner", () => {
-  it("finds pulls to the wallet in chunks and resumes from its cursor", async () => {
+  it("finds the wallet's card deliveries in chunks and resumes from its cursor", async () => {
     const { base, services } = useFakeChains({ chunkBlocks: 100_000 });
-    const a = base.pull({ at: "2026-12-02T00:00:00Z" });
-    const b = base.pull({ at: "2026-12-05T00:00:00Z", erc1155: true });
-    base.pull({ to: OTHER, at: "2026-12-05T00:00:00Z" });
-    base.pull({ from: OTHER, at: "2026-12-06T00:00:00Z" }); // not from the gacha: filtered by topics
-    base.add({ from: BUYER, blockNumber: blockAt("2026-12-07T00:00:00Z"), logs: [usdcTransfer(GACHA, BUYER, "5")] }); // ERC-20 from gacha: ignored
+    const a = base.pull({ usdc: "25", at: "2026-12-02T00:00:00Z" });
+    const b = base.pull({ usdc: "100", at: "2026-12-05T00:00:00Z" });
+    base.pull({ to: OTHER, usdc: "50", at: "2026-12-05T00:00:00Z" });
+    base.pull({ usdc: "50", at: "2026-12-06T00:00:00Z", deliver: false }); // card not delivered yet
+    base.add({ from: OTHER, blockNumber: blockAt("2026-12-07T00:00:00Z"), logs: [revealLog("wave-x", BUYER, 5n, OTHER)] }); // not the reveal contract
 
     const first = await services.base!.scanner.scan({ wallet: BUYER, window, cursor: null });
-    expect(first.txHashes.sort()).toEqual([a.hash, b.hash].map((h) => h.toLowerCase()).sort());
-    expect(first.cursor).toBe(base.head.toString()); // window end is still in the future, so it scans to the head
+    expect(first.txHashes.sort()).toEqual([a.delivery!.hash, b.delivery!.hash].map((h) => h.toLowerCase()).sort());
+    expect(first.cursor).toBe((base.head - HEAD_LAG).toString()); // window still open: scans to a minute behind the head
     expect(base.getLogsCalls.length).toBeGreaterThan(3);
 
     const again = await services.base!.scanner.scan({ wallet: BUYER, window, cursor: first.cursor });
     expect(again.txHashes).toEqual([]);
+  });
+
+  it("reads a little past a closed window for cards bought just before it ended", async () => {
+    const { base, services } = useFakeChains();
+    const closed = { start: new Date("2026-12-01T00:00:00Z"), end: new Date("2026-12-02T00:00:00Z") }; // already over
+    base.head = blockAt("2026-12-03T00:00:00Z");
+    const lastMinute = base.pull({ usdc: "50", at: "2026-12-01T23:59:50Z" }); // card arrives after the window ends
+    const r = await services.base!.scanner.scan({ wallet: BUYER, window: closed, cursor: null });
+    expect(r.txHashes).toEqual([lastMinute.delivery!.hash.toLowerCase()]);
   });
 });
 

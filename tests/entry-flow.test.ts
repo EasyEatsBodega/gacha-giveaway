@@ -5,7 +5,7 @@ import { POST as enter } from "@/app/api/entries/route";
 import { GET as me } from "@/app/api/entries/me/route";
 import { POST as addPull } from "@/app/api/entries/purchases/route";
 import { POST as check } from "@/app/api/giveaway/check/route";
-import { BUYER, OTHER, blockAt } from "./fixtures/base-chain";
+import { BUYER, HEAD_LAG, OTHER, blockAt } from "./fixtures/base-chain";
 import { SOL_BUYER, SOL_MARKET, SOL_OTHER } from "./fixtures/solana-chain";
 import { useFakeChains } from "./helpers/chain";
 import { makeGiveaway } from "./helpers/factory";
@@ -53,8 +53,9 @@ describe("entering the giveaway", () => {
   it("finds a Base wallet's gacha pulls", async () => {
     const { base } = useFakeChains();
     base.pull({ usdc: "25" }); // Bronze: +2
-    base.pull({ erc1155: true }); // unpriced: +1
-    base.pull({ from: OTHER, usdc: "100" }); // not from the gacha
+    base.pull(); // paid in another token, no USD price: unpriced +1
+    base.pull({ gacha: OTHER, usdc: "100" }); // not Collector Crypt's gacha
+    base.pull({ usdc: "50", deliver: false }); // card not delivered yet
     const g = await makeGiveaway();
     signInAs(BUYER);
     const body = await (await enterAs(g.id)).json();
@@ -99,7 +100,7 @@ describe("entering the giveaway", () => {
     const mine = await me(req(`/api/entries/me?giveawayId=${g.id}`), undefined);
     expect((await mine.json()).breakdown.total).toBe(1); // GET doesn't scan
     expect((await (await enterAs(g.id)).json()).breakdown.total).toBe(3);
-    expect(base.getLogsCalls[0]!.fromBlock).toBe(blockAt("2026-12-05T00:00:00Z") + 1n);
+    expect(base.getLogsCalls[0]!.fromBlock).toBe(blockAt("2026-12-05T00:00:00Z") - HEAD_LAG + 1n);
   });
 
   it("Solana: only reads new signatures on repeat checks", async () => {

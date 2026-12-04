@@ -157,9 +157,18 @@ function GiveawayForm({ g, onSaved }: { g?: Giveaway; onSaved: (g: Giveaway) => 
     baseEntries: String(g?.baseEntries ?? 1),
     maxBonusEntries: g?.maxBonusEntries === null || g?.maxBonusEntries === undefined ? "" : String(g.maxBonusEntries),
     numWinners: String(g?.numWinners ?? 1),
-    unpricedBonusEntries: String(g?.unpricedBonusEntries ?? 1),
+    unpricedBonusEntries: String(g?.unpricedBonusEntries ?? 0),
   });
-  const [tiers, setTiers] = useState<Tier[]>(g ? [] : [{ name: "Standard", minPriceUsdc: "1", bonusEntries: 3 }]);
+  // New giveaways start with the pack giveaway's tiers: +2 / +5 / +10 for a $25 / $50 / $100 rip.
+  const [tiers, setTiers] = useState<Tier[]>(
+    g
+      ? []
+      : [
+          { name: "$25 pack", minPriceUsdc: "25", bonusEntries: 2 },
+          { name: "$50 pack", minPriceUsdc: "50", bonusEntries: 5 },
+          { name: "$100 pack", minPriceUsdc: "100", bonusEntries: 10 },
+        ],
+  );
   const [error, setError] = useState<string | null>(null);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   const windowLocked = !!g && g.status !== "DRAFT";

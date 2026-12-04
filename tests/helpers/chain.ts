@@ -2,7 +2,7 @@ import { getAddress } from "viem";
 import { setChainServices, baseImpl, solanaImpl } from "@/server/verification";
 import { FakeBase } from "../fixtures/base-chain";
 import { FakeSolana } from "../fixtures/solana-chain";
-import { BASE_GACHA, NFT, SOL_GACHA, SOL_USDC, USDC } from "../test-env";
+import { BASE_GACHA, BASE_REVEAL, NFT, SOL_GACHA, SOL_USDC, USDC } from "../test-env";
 
 /** Wire the real Base and Solana verifiers/scanners to in-memory fakes and install them app-wide. */
 export function useFakeChains(opts: { chunkBlocks?: number; maxSignaturesPerScan?: number } = {}) {
@@ -12,6 +12,7 @@ export function useFakeChains(opts: { chunkBlocks?: number; maxSignaturesPerScan
     base: baseImpl({
       client: base.reader(),
       gachaAddresses: [getAddress(BASE_GACHA)],
+      revealContracts: [getAddress(BASE_REVEAL)],
       cardContracts: [getAddress(NFT)],
       usdc: getAddress(USDC),
       chunkBlocks: opts.chunkBlocks ?? 1_000_000,

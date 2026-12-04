@@ -86,16 +86,21 @@ const envSchema = z
       message: "CHAIN_ID must be 8453 (Base) or 84532 (Base Sepolia)",
     }).default(8453),
     BASE_RPC_URL: z.url().optional(),
-    // Addresses Collector Crypt sends (or mints) pulled cards from on Base. TODO(collector-crypt): confirm.
+    // Collector Crypt's gacha contracts on Base: buyers pay these and they emit the purchase event.
     BASE_GACHA_ADDRESSES: evmList("BASE_GACHA_ADDRESSES"),
+    // Contracts that emit the card-revealed event when a purchased card is delivered.
+    BASE_REVEAL_CONTRACTS: evmList("BASE_REVEAL_CONTRACTS"),
     // Optional: only count cards from these NFT contracts.
     BASE_CARD_CONTRACTS: evmList("BASE_CARD_CONTRACTS"),
+    // Longest gap, in minutes, between buying a pack and its card arriving.
+    BASE_REVEAL_WINDOW_MINUTES: z.coerce.number().int().min(1).default(60),
     USDC_CONTRACT_ADDRESS: z
       .string()
       .default("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
       .refine((v) => isAddress(v, { strict: false }), "must be a valid address")
       .transform((v) => getAddress(v)),
-    LOG_SCAN_CHUNK_BLOCKS: z.coerce.number().int().min(100).default(10_000),
+    // Blocks per eth_getLogs request. Base makes a block every 200ms, so 50,000 is about 2.8 hours.
+    LOG_SCAN_CHUNK_BLOCKS: z.coerce.number().int().min(100).default(50_000),
   })
   .superRefine((e, ctx) => {
     if (e.ENABLED_CHAINS.includes("solana")) {
@@ -107,6 +112,8 @@ const envSchema = z
       if (!e.BASE_RPC_URL) ctx.addIssue({ code: "custom", path: ["BASE_RPC_URL"], message: "required when base is enabled" });
       if (!e.BASE_GACHA_ADDRESSES.length)
         ctx.addIssue({ code: "custom", path: ["BASE_GACHA_ADDRESSES"], message: "required when base is enabled" });
+      if (!e.BASE_REVEAL_CONTRACTS.length)
+        ctx.addIssue({ code: "custom", path: ["BASE_REVEAL_CONTRACTS"], message: "required when base is enabled" });
     }
   });
 

@@ -15,7 +15,7 @@ The app never holds keys and never moves funds or NFTs.
 
 | Step | What happens |
 | --- | --- |
-| Paste wallet | The address format decides the chain. `POST /api/giveaway/check` finds the wallet's transactions in the pull window (Solana: `getSignaturesForAddress`; Base: `eth_getLogs` for NFT transfers from a gacha address to the wallet), then runs the pull checks on each. A cursor is stored per wallet, so later checks only read new history. |
+| Paste wallet | The address format decides the chain. `POST /api/giveaway/check` finds the wallet's transactions in the pull window (Solana: `getSignaturesForAddress`; Base: `eth_getLogs` for card-delivery events naming the wallet), then runs the pull checks on each. A cursor is stored per wallet, so later checks only read new history. |
 | Connect and sign | Solana: Sign-In with Solana (the same message shape Phantom and Solflare use), signed through the Wallet Standard and verified as ed25519. Base: Sign-In with Ethereum (EIP-4361), verified with viem's `verifyMessage`, which supports EOAs, EIP-1271 contract wallets and undeployed EIP-6492 smart wallets. The server builds every message. The connected wallet must match the pasted one. |
 | Enter | `POST /api/entries` creates the entry for the **session** wallet. The request body accepts only `giveawayId`; any other key is rejected. |
 | Missing pull | The entrant can paste the transaction (Solana signature or 0x hash). Only cards the gacha sent to *their* wallet are stored, so nobody can claim or block someone else's pull. |
@@ -23,14 +23,23 @@ The app never holds keys and never moves funds or NFTs.
 
 ### Pull checks (`src/server/verification/solana.ts`, `base.ts`)
 
-Every card that arrives in the wallet in a transaction is a candidate pull. Each check is recorded separately and shown to admins:
+Each check is recorded separately and shown to admins:
 
 1. The transaction exists and succeeded.
-2. A card arrived in this wallet (Solana: a 0-decimal token balance going up by 1; Base: an ERC-721 or ERC-1155 transfer to the wallet).
-3. It came from Collector Crypt's gacha: the card was sent by an address in `SOLANA_GACHA_ADDRESSES` / `BASE_GACHA_ADDRESSES`, or it was minted in a transaction the gacha signed (Solana) or called (Base).
-4. The block time is inside the giveaway's pull window.
+2. A card arrived in this wallet.
+3. It came from Collector Crypt's gacha.
+4. The pull happened inside the giveaway's pull window.
 
-Cards that fail check 2 or 3 aren't stored. Each card counts once per giveaway (unique on chain, transaction and card). The USDC the wallet paid in the same transaction, split across its cards, decides the tier. Gacha addresses are marked `TODO(collector-crypt)`; see `OPEN_QUESTIONS.md`.
+Cards that fail check 2 or 3 aren't stored. Each card counts once per giveaway (unique on chain, transaction and card). Selling a card back to the gacha later doesn't undo the pull.
+
+**Solana:** every card arriving in the wallet in a transaction is a candidate. A card is a 0-decimal token balance going up by 1, and it must be sent by an address in `SOLANA_GACHA_ADDRESSES` or minted in a transaction the gacha signed. The USDC the wallet paid in the same transaction, split across its cards, decides the tier. The Solana gacha address is still `TODO(collector-crypt)`; see `OPEN_QUESTIONS.md`.
+
+**Base** (confirmed from real pulls, December 2026): a pull is two transactions.
+
+- *Purchase:* the buyer pays USDC to the gacha contract (`BASE_GACHA_ADDRESSES`), which emits a purchase event with the buyer, token, amount and an order ID. No card moves yet.
+- *Delivery*, usually under a minute later: Collector Crypt mints the card (`BASE_CARD_CONTRACTS`) to the buyer, and a reveal contract (`BASE_REVEAL_CONTRACTS`) emits an event with `keccak256(orderId)`, the recipient and the token ID.
+
+The order-ID hash links the two. The pull is stored under the purchase transaction, priced from the purchase event, and timed by the purchase block. The buyer and the card's recipient must both be the wallet. Entrants can paste either hash. A purchase whose card hasn't arrived yet is reported as pending and not stored. The scanner looks for deliveries, so a pull appears once its card exists. It reads up to `BASE_REVEAL_WINDOW_MINUTES` past a closed window, to catch packs bought in its last minutes. Base's block time is measured from the chain (it's 200ms today), not assumed.
 
 ### Entry math (`src/lib/entries.ts`)
 
@@ -91,11 +100,13 @@ Validated with Zod at boot (`src/server/env.ts`); the app refuses to start if an
 | `SOLANA_USDC_MINT` | no | Defaults to mainnet USDC |
 | `SOLANA_MAX_SIGNATURES_PER_SCAN` | no | Default 5000. Busier wallets are asked to paste their pull instead. |
 | `CHAIN_ID` | no | `8453` Base (default), `84532` Base Sepolia |
-| `BASE_RPC_URL` | with Base | An RPC that allows `eth_getLogs` |
-| `BASE_GACHA_ADDRESSES` | with Base | Comma-separated. **Confirm with Collector Crypt.** |
-| `BASE_CARD_CONTRACTS` | no | If set, only cards from these NFT contracts count |
+| `BASE_RPC_URL` | with Base | An RPC that allows `eth_getLogs`. `mainnet.base.org` doesn't. `base-rpc.publicnode.com` works for recent history but refuses old blocks without a token; use a provider (Alchemy, QuickNode…) in production. |
+| `BASE_GACHA_ADDRESSES` | with Base | Gacha contract(s) that take pack payments. `.env.example` has the confirmed mainnet address. |
+| `BASE_REVEAL_CONTRACTS` | with Base | Contract(s) that emit the card-delivery event. `.env.example` has the confirmed mainnet address. |
+| `BASE_CARD_CONTRACTS` | no | If set, only cards from these NFT contracts count. `.env.example` has Collector Crypt's. |
+| `BASE_REVEAL_WINDOW_MINUTES` | no | Longest gap between a purchase and its card arriving (default 60) |
 | `USDC_CONTRACT_ADDRESS` | no | Defaults to Base mainnet USDC |
-| `LOG_SCAN_CHUNK_BLOCKS` | no | Max block range per `eth_getLogs` (default 10000). Lower it if your RPC rejects the range. |
+| `LOG_SCAN_CHUNK_BLOCKS` | no | Max block range per `eth_getLogs` (default 50000, about 2.8 hours of Base). Lower it if your RPC rejects the range. |
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | no | Needed for WalletConnect wallets (https://cloud.reown.com) |
 
 The pull window, entry close time, tiers, base entries, unpriced-pull bonus, bonus cap and number of winners are set per giveaway in the admin UI, not in env.
@@ -104,7 +115,7 @@ The pull window, entry close time, tiers, base entries, unpriced-pull bonus, bon
 
 Solana: set `SOLANA_CLUSTER=devnet`, a devnet RPC, and `SOLANA_GACHA_ADDRESSES` to a wallet you control. Send an NFT (0-decimal token) from it to a test wallet, create and open a giveaway whose window covers it, then paste the test wallet on the home page.
 
-Base: set `CHAIN_ID=84532`, `BASE_RPC_URL` to a Sepolia RPC, `USDC_CONTRACT_ADDRESS` to Sepolia USDC, and `BASE_GACHA_ADDRESSES` to an address you control, then send an NFT from it the same way.
+Base: there's no Collector Crypt gacha on Base Sepolia, and a Base pull needs its purchase and delivery events. To try Base end to end, use mainnet settings from `.env.example`, with a giveaway window covering a wallet's recent pulls. The test suite builds pulls in the same shape (`tests/fixtures/base-chain.ts`).
 
 ## Tests
 
@@ -117,7 +128,7 @@ npm test
 Coverage includes:
 - Sign-In with Solana: valid ed25519 signature, wrong key, tampered message, wrong domain, cluster or URI, expired, reused and foreign nonces.
 - SIWE: valid sign-in, wrong domain, wrong chain, expired nonce, reused nonce, a nonce issued to another address, a signature from a different address, and smart-wallet signatures (mocked EIP-1271).
-- Every pull check on both chains, with passing and failing fixtures (marketplace buys, someone else's pull, failed and late transactions, multi-card pulls), and both scanners including cursors and busy wallets. The fixtures are synthetic (`tests/fixtures/solana-chain.ts`, `base-chain.ts`) and should be swapped for real pull transactions once we have them.
+- Every pull check on both chains, with passing and failing fixtures (marketplace buys, someone else's pull, failed and late transactions, multi-card pulls), and both scanners including cursors and busy wallets. The Solana fixtures are synthetic and should be swapped for real pull transactions once we have them. The Base fixtures follow the shape of real mainnet pulls (purchase, then a separate delivery), including a card sold back to the gacha.
 - Request bodies that name a wallet are rejected.
 - A duplicate pull, or someone else's, is counted once or not at all; a transaction from the other chain is refused.
 - Tier, cap and adjustment math.

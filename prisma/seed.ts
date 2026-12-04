@@ -1,5 +1,5 @@
 /**
- * Local/dev seed: an open giveaway with example tiers.
+ * Local/dev seed: an open giveaway with the pack giveaway's tiers.
  * Admin access comes from ADMIN_WALLETS in .env (put your own wallet there).
  * SEED_DEMO_ENTRIES=1 also adds a few fake entrants so the admin screens have data.
  * Not for production.
@@ -27,16 +27,18 @@ async function main() {
       purchaseWindowStart: new Date(now - 7 * day),
       purchaseWindowEnd: new Date(now + 7 * day),
       entriesCloseAt: new Date(now + 7 * day),
+      // The pack giveaway's rules: 1 entry for everyone, plus 2 / 5 / 10 per $25 / $50 / $100 rip.
+      // Only those pack prices count, so pulls with no USD price get nothing extra.
       baseEntries: 1,
-      maxBonusEntries: 50,
+      maxBonusEntries: null,
       numWinners: 3,
-      unpricedBonusEntries: 2,
+      unpricedBonusEntries: 0,
       createdBy: admin,
       tiers: {
         create: [
-          { name: "Starter", minPriceUsdc: "25", bonusEntries: 2 },
-          { name: "Pro", minPriceUsdc: "50", bonusEntries: 5 },
-          { name: "Elite", minPriceUsdc: "100", bonusEntries: 12 },
+          { name: "$25 pack", minPriceUsdc: "25", bonusEntries: 2 },
+          { name: "$50 pack", minPriceUsdc: "50", bonusEntries: 5 },
+          { name: "$100 pack", minPriceUsdc: "100", bonusEntries: 10 },
         ],
       },
     },
@@ -49,7 +51,7 @@ async function main() {
     const sol = (n: number) => bs58.encode(Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + n * 13) % 256));
     const evm = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
     const wallets: { wallet: string; chain: "solana" | "base"; pulls: (string | null)[] }[] = [
-      { wallet: sol(1), chain: "solana", pulls: ["100", null] }, // Elite + one paid by card (unpriced)
+      { wallet: sol(1), chain: "solana", pulls: ["100", null] }, // $100 pack + one paid by card (no price: +0)
       { wallet: sol(2), chain: "solana", pulls: ["50"] },
       { wallet: sol(3), chain: "solana", pulls: [] },
       { wallet: evm(0xda7a1), chain: "base", pulls: ["25"] },
